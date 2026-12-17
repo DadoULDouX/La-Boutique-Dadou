@@ -30,6 +30,7 @@ function openModal(html){
   document.body.classList.add('modal-open');
 }
 function closeModal(){
+  stopBarcodeScan();
   // Safari iOS conserve parfois le zoom appliqué à un champ encore actif.
   // Retirer le focus avant de masquer la modale rend immédiatement le
   // tableau de bord à sa largeur normale.
@@ -115,6 +116,119 @@ async function loadItems(){
 let itemSearchTimer;$('#items-search').oninput=()=>{clearTimeout(itemSearchTimer);itemSearchTimer=setTimeout(loadItems,220)};$('#items-status').onchange=loadItems;$('#items-category').onchange=loadItems;
 $('#global-search').addEventListener('keydown',async e=>{if(e.key==='Enter'){await navigate('items');$('#items-search').value=e.target.value;await loadItems();if(state.items.length===1)showItem(state.items[0].id)}});
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#global-search').focus()}if(e.key==='Escape')closeModal()});
+
+let activeScan;
+let barcodeReader;
+
+function stopBarcodeScan(){
+  const scan=activeScan;
+  activeScan=null;
+  scan?.controls?.stop();
+  scan?.stream?.getTracks().forEach(track=>track.stop());
+}
+
+function loadBarcodeReader(){
+  if(!barcodeReader){
+    barcodeReader=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='/vendor/zxing-browser.min.js';
+      script.onload=()=>resolve(window.ZXingBrowser.BrowserMultiFormatOneDReader);
+      script.onerror=()=>{script.remove();reject(new Error('Lecteur indisponible.'));};
+      document.head.append(script);
+    }).catch(error=>{barcodeReader=null;throw error;});
+  }
+  return barcodeReader;
+}
+
+async function findBarcode(code,scan){
+  if(activeScan!==scan||scan.searching)return;
+  scan.searching=true;
+  scan.cameraCancelled=true;
+  scan.controls?.stop();
+  scan.stream?.getTracks().forEach(track=>track.stop());
+  $('#barcode-preview').classList.add('hidden');
+  $('#barcode-feedback').textContent='Recherche dans l’inventaire…';
+  try{
+    const items=await api('/api/items?'+new URLSearchParams({barcode:code}));
+    if(activeScan!==scan)return;
+    if(items.length===1){
+      closeModal();
+      await showItem(items[0].id);
+      return;
+    }
+    if(!items.length){
+      $('#barcode-feedback').textContent='Aucun article trouvé pour ce code-barres.';
+      $('#barcode-value').value=code;
+      return;
+    }
+    stopBarcodeScan();
+    openModal(`<h2>Articles correspondants</h2><p class="muted">Code-barres ${escapeHtml(code)}</p>
+      <div class="barcode-results">${items.map(item=>`<button type="button" class="btn secondary" data-barcode-item="${item.id}">
+        <strong>${escapeHtml(item.designation)}</strong>
+        <small>${escapeHtml(item.code)} · ${escapeHtml(statusLabels[displayStatus(item)]||item.status)}${item.serial_number?' · Série '+escapeHtml(item.serial_number):''}</small>
+      </button>`).join('')}</div>`);
+    $$('[data-barcode-item]').forEach(button=>button.onclick=()=>showItem(button.dataset.barcodeItem));
+  }catch(error){
+    const feedback=$('#barcode-feedback');
+    if(feedback)feedback.textContent=error.message;
+    else toast(error.message,true);
+  }finally{
+    scan.searching=false;
+  }
+}
+
+async function openBarcodeScan(){
+  stopBarcodeScan();
+  openModal(`<h2>Scanner un code-barres</h2>
+    <video id="barcode-preview" class="barcode-preview hidden" playsinline muted></video>
+    <p id="barcode-feedback" class="muted" role="status">Autorise la caméra et place le code-barres dans le cadre.</p>
+    <form id="barcode-form" class="stack-form">
+      <label>Code-barres<input id="barcode-value" autocomplete="off" maxlength="64" required></label>
+      <div class="modal-action-row"><button type="submit" class="btn primary">Rechercher</button>
+      <button id="barcode-restart" type="button" class="btn secondary">Relancer la caméra</button></div>
+    </form>`);
+  const scan={searching:false};
+  activeScan=scan;
+  $('#barcode-form').onsubmit=event=>{
+    event.preventDefault();
+    const code=$('#barcode-value').value.trim();
+    if(code)findBarcode(code,scan);
+  };
+  $('#barcode-restart').onclick=openBarcodeScan;
+  const preview=$('#barcode-preview');
+  try{
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('Caméra indisponible.');
+    const [Reader,stream]=await Promise.all([
+      loadBarcodeReader(),
+      navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false})
+        .then(stream=>{
+          if(activeScan!==scan||scan.searching||scan.cameraCancelled)stream.getTracks().forEach(track=>track.stop());
+          else scan.stream=stream;
+          return stream;
+        })
+    ]);
+    if(activeScan!==scan||scan.searching||!scan.stream)return;
+    preview.classList.remove('hidden');
+    const controls=await new Reader().decodeFromStream(stream,preview,(result,error,controls)=>{
+      if(result&&activeScan===scan&&!scan.searching){
+        scan.controls=controls;
+        findBarcode(result.getText(),scan);
+      }
+    });
+    if(activeScan!==scan||scan.searching||scan.cameraCancelled)controls.stop();
+    else scan.controls=controls;
+  }catch(error){
+    scan.cameraCancelled=true;
+    scan.stream?.getTracks().forEach(track=>track.stop());
+    if(activeScan===scan&&!scan.searching){
+      preview.classList.add('hidden');
+      $('#barcode-feedback').textContent='Caméra indisponible. Tu peux saisir le code à la main.';
+    }
+  }
+}
+
+$('#items-scan').onclick=openBarcodeScan;
+
 function renderItems(){
   const groups=[
     {key:'stock',title:'Articles en stock',copy:'Retrouve aussi les articles déjà associés à une annonce.',items:state.items.filter(i=>
@@ -207,6 +321,7 @@ function showItemForm(item=null,mode='single'){
   <label>Date d’achat *<input name="purchase_date" type="date" value="${item?.purchase_date||today()}" required></label>
   ${item?`<label>Date de mise en ligne<input name="listed_date" type="date" value="${item.listed_date||''}"></label>`:''}
   <label class="span-2">N° de série<input name="serial_number" value="${escapeHtml(item?.serial_number||'')}" placeholder="Il restera retrouvable depuis la recherche globale"></label>
+  <label class="span-2">Code-barres<input name="barcode" value="${escapeHtml(item?.barcode||'')}" maxlength="64" autocomplete="off"></label>
   <label class="span-2">Observations<textarea name="notes" placeholder="État, accessoires, provenance, informations utiles…">${escapeHtml(item?.notes||'')}</textarea></label>
   <div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary" type="submit">${item?'Enregistrer':'Ajouter au stock'}</button></div></form>`);
   attachCategoryCreator('#item-form');
@@ -226,7 +341,7 @@ async function showItem(id){
   const quant=i.inventory_mode==='quantity',canSell=canSellItem(i);
   const estimate=itemPriceEstimate(i);
   const history=quant?`<div class="sale-history"><h3>Ventes enregistrées</h3>${sales.filter(s=>!s.cancelled_at).length?sales.filter(s=>!s.cancelled_at).map(s=>`<div class="sale-history-row"><div><strong>${s.quantity} unité(s) · ${escapeHtml(s.platform)}</strong><small>${fmtDate(s.sale_date)} · ${s.finalized_at?'Finalisée':'En cours'}</small></div><div><strong>${euro(s.sale_price)}</strong><small class="${s.finalized_at?'margin-positive':''}">Marge ${euro(s.margin)}</small></div></div>`).join(''):'<p class="muted">Aucune vente enregistrée.</p>'}</div>`:'';
-  openModal(`<p class="eyebrow accent">${i.code}</p><h2>${escapeHtml(i.designation)}</h2><p><span class="status ${st}">${statusLabels[st]}</span></p><div class="detail-grid"><div class="detail"><small>${quant?'Achat global':'Prix d’achat'}</small><strong>${euro(i.purchase_price)}</strong>${quant?`<small>${euro(i.unit_cost)} / unité</small>`:''}</div><div class="detail"><small>Prix affiché</small><strong>${estimate.price===null?'Non renseigné':euro(estimate.price)}</strong>${estimate.inLot?`<small>Part estimée du lot · ${euro(i.listing_price)} au total</small>`:estimate.quantity&&estimate.price!==null?'<small>Par unité</small>':''}</div><div class="detail"><small>${quant?'Marge espérée par unité':'Marge espérée'}</small><strong class="${estimateMarginClass(estimate.margin)}">${estimate.margin===null?'—':euro(estimate.margin)}</strong><small>${estimate.price===null?'Renseigner un prix pour calculer la marge':estimate.rate===null?'Taux non calculable avec un coût d’achat nul':`${percent.format(estimate.rate)} sur le coût d’achat`}</small></div>${quant?`<div class="detail"><small>Stock disponible</small><strong>${i.available_quantity} / ${i.initial_quantity}</strong></div><div class="detail"><small>Déjà vendu</small><strong>${i.sold_quantity} unité(s)</strong></div>`:''}<div class="detail"><small>Mise en ligne</small><strong>${fmtDate(i.listed_date)}</strong></div><div class="detail"><small>N° de série</small><strong>${escapeHtml(i.serial_number||'Non renseigné')}</strong></div>${i.sale_id?`<div class="detail"><small>${st==='vente_en_cours'?'Vente en cours':'Dernière vente'} sur ${i.platform}</small><strong>${euro(i.sale_price)}</strong></div><div class="detail"><small>${st==='vente_finalisee'?'Marge réalisée':'Marge prévue'}</small><strong class="${st==='vente_finalisee'?'margin-positive':''}">${euro(i.margin)}</strong></div>`:''}</div>${i.notes?`<p class="muted">${escapeHtml(i.notes)}</p>`:''}${history}<div class="modal-action-row"><button id="edit-item" class="btn secondary">Modifier</button>${canSell?`<button id="sell-item" class="btn primary">${quant?'Enregistrer une vente partielle':'Passer en vente en cours'}</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="finalize-item" class="btn primary">✓ Vente finalisée</button>`:''}${!quant&&!i.listing_id&&i.status==='en_vente'?`<button id="reserve-item" class="btn secondary">Réserver</button>`:''}${!quant&&!i.listing_id&&i.status==='reserve'?`<button id="unreserve-item" class="btn secondary">Remettre en vente</button>`:''}${!quant&&!i.listing_id&&['en_vente','reserve'].includes(i.status)?`<button id="retire-item" class="btn secondary">Retirer de la vente</button>`:''}${!quant&&!i.listing_id&&i.status==='retire'?`<button id="unretire-item" class="btn secondary">Remettre en vente</button>`:''}${st==='vente_finalisee'?`<button id="watch-item" class="btn secondary">◎ À rechercher</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="cancel-sale" class="btn danger">Annuler la vente en cours</button>`:''}${i.listing_id?`<button id="open-item-listing" class="btn primary">Voir l’annonce</button>`:''}${!i.listing_id&&!i.sale_listing_id?`<button id="archive-item" class="btn danger">Archiver</button>`:''}</div>`);
+  openModal(`<p class="eyebrow accent">${i.code}</p><h2>${escapeHtml(i.designation)}</h2><p><span class="status ${st}">${statusLabels[st]}</span></p><div class="detail-grid"><div class="detail"><small>${quant?'Achat global':'Prix d’achat'}</small><strong>${euro(i.purchase_price)}</strong>${quant?`<small>${euro(i.unit_cost)} / unité</small>`:''}</div><div class="detail"><small>Prix affiché</small><strong>${estimate.price===null?'Non renseigné':euro(estimate.price)}</strong>${estimate.inLot?`<small>Part estimée du lot · ${euro(i.listing_price)} au total</small>`:estimate.quantity&&estimate.price!==null?'<small>Par unité</small>':''}</div><div class="detail"><small>${quant?'Marge espérée par unité':'Marge espérée'}</small><strong class="${estimateMarginClass(estimate.margin)}">${estimate.margin===null?'—':euro(estimate.margin)}</strong><small>${estimate.price===null?'Renseigner un prix pour calculer la marge':estimate.rate===null?'Taux non calculable avec un coût d’achat nul':`${percent.format(estimate.rate)} sur le coût d’achat`}</small></div>${quant?`<div class="detail"><small>Stock disponible</small><strong>${i.available_quantity} / ${i.initial_quantity}</strong></div><div class="detail"><small>Déjà vendu</small><strong>${i.sold_quantity} unité(s)</strong></div>`:''}<div class="detail"><small>Mise en ligne</small><strong>${fmtDate(i.listed_date)}</strong></div><div class="detail"><small>N° de série</small><strong>${escapeHtml(i.serial_number||'Non renseigné')}</strong></div><div class="detail"><small>Code-barres</small><strong>${escapeHtml(i.barcode||'Non renseigné')}</strong></div>${i.sale_id?`<div class="detail"><small>${st==='vente_en_cours'?'Vente en cours':'Dernière vente'} sur ${i.platform}</small><strong>${euro(i.sale_price)}</strong></div><div class="detail"><small>${st==='vente_finalisee'?'Marge réalisée':'Marge prévue'}</small><strong class="${st==='vente_finalisee'?'margin-positive':''}">${euro(i.margin)}</strong></div>`:''}</div>${i.notes?`<p class="muted">${escapeHtml(i.notes)}</p>`:''}${history}<div class="modal-action-row"><button id="edit-item" class="btn secondary">Modifier</button>${canSell?`<button id="sell-item" class="btn primary">${quant?'Enregistrer une vente partielle':'Passer en vente en cours'}</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="finalize-item" class="btn primary">✓ Vente finalisée</button>`:''}${!quant&&!i.listing_id&&i.status==='en_vente'?`<button id="reserve-item" class="btn secondary">Réserver</button>`:''}${!quant&&!i.listing_id&&i.status==='reserve'?`<button id="unreserve-item" class="btn secondary">Remettre en vente</button>`:''}${!quant&&!i.listing_id&&['en_vente','reserve'].includes(i.status)?`<button id="retire-item" class="btn secondary">Retirer de la vente</button>`:''}${!quant&&!i.listing_id&&i.status==='retire'?`<button id="unretire-item" class="btn secondary">Remettre en vente</button>`:''}${st==='vente_finalisee'?`<button id="watch-item" class="btn secondary">◎ À rechercher</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="cancel-sale" class="btn danger">Annuler la vente en cours</button>`:''}${i.listing_id?`<button id="open-item-listing" class="btn primary">Voir l’annonce</button>`:''}${!i.listing_id&&!i.sale_listing_id?`<button id="archive-item" class="btn danger">Archiver</button>`:''}</div>`);
   $('#edit-item').onclick=()=>showItemForm(i);if($('#sell-item'))$('#sell-item').onclick=()=>showSell(i.id,i);if($('#finalize-item'))$('#finalize-item').onclick=()=>finalizeSale(i.id);if($('#reserve-item'))$('#reserve-item').onclick=()=>setStatus(i.id,'reserve');if($('#unreserve-item'))$('#unreserve-item').onclick=()=>setStatus(i.id,'en_vente');if($('#retire-item'))$('#retire-item').onclick=()=>setStatus(i.id,'retire');if($('#unretire-item'))$('#unretire-item').onclick=()=>setStatus(i.id,'en_vente');if($('#watch-item'))$('#watch-item').onclick=()=>showWatchForm(i);if($('#cancel-sale'))$('#cancel-sale').onclick=()=>cancelSale(i.id);if($('#archive-item'))$('#archive-item').onclick=()=>archiveItem(i.id);
   if($('#open-item-listing'))$('#open-item-listing').onclick=async()=>{closeModal();await navigate('listings');showListing(i.listing_id)};
 }
@@ -686,23 +801,25 @@ async function loadTelegram(){
   try{
     const s=await api('/api/telegram/status');
     const pill=$('#telegram-status-pill');
-    pill.className='status '+(s.paired&&s.running?'en_vente':s.configured?'reserve':'retire');
-    pill.textContent=s.paired&&s.running?'Connecté':s.configured?'Association requise':'Non configuré';
-    $('#telegram-nav-dot').textContent=s.paired&&s.running?'✓':'!';
-    $('#telegram-pair-btn').disabled=!s.configured;
-    $('#telegram-disable').classList.toggle('hidden',!s.configured);
-    $('#telegram-token-form').classList.toggle('hidden',s.configured);
-    if(s.bot_name){
-      $('#telegram-bot-link').classList.remove('hidden');
-      $('#telegram-bot-link').innerHTML=`Bot connecté : <a href="https://t.me/${escapeHtml(s.bot_name)}" target="_blank" rel="noopener">@${escapeHtml(s.bot_name)}</a>`;
-    }
-    $('#telegram-health-title').textContent=s.paired&&s.running?'Bot actif et sécurisé':s.configured?'Bot connecté — compte à associer':'En attente de configuration';
-    $('#telegram-health-copy').textContent=s.last_error?`Dernière erreur : ${s.last_error}`:s.paired?'Votre compte Telegram est associé. Les commandes sont disponibles.':'Le bot fonctionnera tant que La boutique à Dadou restera ouverte sur cet ordinateur.';
+    pill.className='status '+(s.running?'en_vente':s.configured?'reserve':'retire');
+    pill.textContent=s.running?'Connecté':s.configured?'À activer':'Non configuré';
+    $('#telegram-nav-dot').textContent=s.running?'✓':'!';
+    $('#telegram-activate').classList.toggle('hidden',!s.configured||s.running);
+    const link=$('#telegram-bot-link');
+    link.classList.toggle('hidden',!s.running||!s.bot_name);
+    if(s.running&&s.bot_name)link.href='https://t.me/'+encodeURIComponent(s.bot_name);
+    $('#telegram-health-copy').textContent=s.error||(s.running?'Tu peux envoyer une photo depuis ton compte Telegram.':
+      s.configured?'Active le bot pour commencer.':'Le bot est en attente de configuration sur le serveur.');
   }catch(err){toast(err.message,true)}
 }
-$('#telegram-token-form').onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;button.textContent='Connexion…';try{await api('/api/telegram/config',{method:'POST',body:JSON.stringify({token:$('#telegram-token').value})});$('#telegram-token').value='';toast('Bot Telegram connecté.');await loadTelegram()}catch(err){toast(err.message,true)}finally{button.disabled=false;button.textContent='Connecter le bot'}};
-$('#telegram-pair-btn').onclick=async()=>{try{const r=await api('/api/telegram/pair-code',{method:'POST',body:'{}'});const box=$('#telegram-pair-code');box.classList.remove('hidden');box.innerHTML=`/lier ${r.code}<small>Envoyez exactement ce message au bot · valable ${r.expires_minutes} minutes</small>`}catch(err){toast(err.message,true)}};
-$('#telegram-disable').onclick=async()=>{if(!confirm('Désactiver la connexion Telegram ?'))return;try{await api('/api/telegram/disable',{method:'POST',body:'{}'});toast('Telegram désactivé.');await loadTelegram()}catch(err){toast(err.message,true)}};
-setInterval(()=>{if(state.view==='telegram')loadTelegram()},5000);
+$('#telegram-activate').onclick=async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  try{
+    await api('/api/telegram/activate',{method:'POST',body:'{}'});
+    await loadTelegram();
+  }catch(err){toast(err.message,true)}
+  finally{button.disabled=false;}
+};
 
 boot().catch(err=>toast(err.message,true));

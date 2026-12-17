@@ -10,7 +10,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, make_response, request, send_from_directory
 
-from app import service
+from app import service, telegram
 from app.database import db, password_is_configured, set_password, verify_password, verify_recovery
 from app.exports import export_csv, export_pdf, export_xlsx
 
@@ -107,10 +107,13 @@ def health():
             conn.execute("SELECT 1 FROM sale_listings LIMIT 0")
             conn.execute("SELECT legacy_published FROM items LIMIT 0")
             conn.execute("SELECT 1 FROM sale_groups LIMIT 0")
+            conn.execute("SELECT barcode FROM items LIMIT 0")
+            conn.execute("SELECT 1 FROM telegram_drafts LIMIT 0")
+            conn.execute("SELECT 1 FROM telegram_updates LIMIT 0")
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 9})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 10})
 
 
 @app.route("/api/auth/state")
@@ -151,6 +154,20 @@ def auth_logout():
     return response
 
 
+@app.post("/api/telegram/webhook")
+def telegram_webhook():
+    if not telegram.valid_webhook(request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
+        return "", 403
+    update = request.get_json(silent=True) if (request.content_length or 0) <= 64_000 else None
+    if not isinstance(update, dict) or type(update.get("update_id")) is not int:
+        return "", 400
+    try:
+        telegram.handle_update(update)
+    except telegram.ProviderError:
+        return "", 502
+    return "", 204
+
+
 @app.route("/api/<path:path>", methods=["GET", "POST", "DELETE"])
 def api_route(path):
     denied = require_auth()
@@ -179,7 +196,7 @@ def api_get(path):
     if path == "categories":
         return jsonify(service.get_categories())
     if path == "items":
-        return jsonify(service.list_items(one("search"), one("status"), one("category")))
+        return jsonify(service.list_items(one("search"), one("status"), one("category"), one("barcode", None)))
     if path == "sale-listings":
         return jsonify(service.list_sale_listings())
     if path.startswith("items/") and path.endswith("/sales"):
@@ -206,8 +223,7 @@ def api_get(path):
     if path == "backup":
         return database_backup()
     if path == "telegram/status":
-        return jsonify({"configured": False, "paired": False, "running": False,
-                        "last_error": "Telegram reste disponible uniquement dans la version locale."})
+        return jsonify(telegram.status())
     return jsonify({"error": "Route inconnue."}), 404
 
 
@@ -225,8 +241,12 @@ def api_post(path):
         return jsonify(service.create_batch(payload)), 201
     if path == "watchlist":
         return jsonify(service.upsert_watch(payload))
-    if path.startswith("telegram/"):
-        raise ValueError("La configuration Telegram reste liée au logiciel local.")
+    if path == "telegram/activate":
+        try:
+            telegram.activate()
+        except telegram.ProviderError:
+            return jsonify({"error": "Connexion à Telegram indisponible."}), 502
+        return jsonify({"ok": True})
     parts = path.split("/")
     if len(parts) == 3 and parts[0] == "sale-listings":
         return jsonify(service.change_sale_listing(int(parts[1]), parts[2], payload))

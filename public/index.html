@@ -98,7 +98,7 @@
 
       <section id="items-view" class="view">
         <div class="view-toolbar"><div><p class="eyebrow">INVENTAIRE</p><h2>Stock unitaire</h2><p class="muted">Une fiche par article ou référence en quantité.</p></div><button class="btn primary" data-add>＋ Ajouter un article</button></div>
-        <div class="filterbar"><div class="inline-search"><span>⌕</span><input id="items-search" placeholder="Désignation, série, observation…"></div><select id="items-status"><option value="">Tous les statuts</option><option value="en_vente">En stock</option><option value="listed">En annonce</option><option value="reserve">Réservé</option><option value="vente_finalisee">Vente finalisée</option><option value="retire">Retiré</option></select><select id="items-category"><option value="">Toutes les catégories</option></select></div>
+        <div class="filterbar"><div class="inline-search"><span>⌕</span><input id="items-search" placeholder="Désignation, série, code-barres…"></div><button id="items-scan" class="btn secondary" type="button">Scanner</button><select id="items-status"><option value="">Tous les statuts</option><option value="en_vente">En stock</option><option value="listed">En annonce</option><option value="reserve">Réservé</option><option value="vente_finalisee">Vente finalisée</option><option value="retire">Retiré</option></select><select id="items-category"><option value="">Toutes les catégories</option></select></div>
         <div id="items-groups" class="items-groups"></div>
         <div id="items-empty" class="card empty hidden"></div>
       </section>
@@ -145,45 +145,16 @@
       <section id="telegram-view" class="view">
         <div class="view-toolbar"><div><p class="eyebrow">AUTOMATISATION MOBILE</p><h2>Telegram</h2><p class="muted">Pilotez les opérations essentielles depuis votre téléphone.</p></div><span id="telegram-status-pill" class="status retire">Non configuré</span></div>
         <div class="telegram-layout">
-          <article class="card telegram-setup">
-            <div class="step-number">1</div>
-            <p class="eyebrow accent">CRÉER LE BOT</p>
-            <h3>Obtenir votre jeton Telegram</h3>
-            <ol>
-              <li>Dans Telegram, ouvrez la conversation avec <strong>@BotFather</strong>.</li>
-              <li>Envoyez <code>/newbot</code> et suivez ses instructions.</li>
-              <li>Copiez le jeton transmis par BotFather.</li>
-            </ol>
-            <form id="telegram-token-form" class="stack-form">
-              <label>Jeton du bot<input id="telegram-token" type="password" autocomplete="off" placeholder="123456789:AA…"></label>
-              <button class="btn primary" type="submit">Connecter le bot</button>
-            </form>
-            <p class="security-note">🔒 Le jeton est chiffré par votre compte Windows et reste sur cet ordinateur.</p>
-          </article>
-          <article class="card telegram-pair">
-            <div class="step-number">2</div>
-            <p class="eyebrow accent">ASSOCIER VOTRE COMPTE</p>
-            <h3>Lier votre Telegram personnel</h3>
-            <p class="muted">Une fois le bot connecté, générez un code puis envoyez-le au bot. Le code expire après 10 minutes.</p>
-            <div id="telegram-bot-link" class="bot-link hidden"></div>
-            <button id="telegram-pair-btn" class="btn secondary wide" disabled>Générer un code d’association</button>
-            <div id="telegram-pair-code" class="pair-code hidden"></div>
-          </article>
           <article class="card telegram-commands">
-            <p class="eyebrow">COMMANDES DISPONIBLES</p><h3>Ce que vous pourrez faire</h3>
-            <div class="command-list">
-              <div><code>/stock</code><span>Voir les articles disponibles</span></div>
-              <div><code>/encours</code><span>Afficher et finaliser les ventes</span></div>
-              <div><code>/stats</code><span>Consulter les résultats du mois</span></div>
-              <div><code>/chercher texte</code><span>Retrouver un article</span></div>
-              <div><code>/vendre CODE PRIX PLATEFORME</code><span>Passer une vente en cours</span></div>
-              <div><code>/finaliser CODE</code><span>Finaliser avec confirmation</span></div>
-            </div>
+            <h3>Ajouter un article par photo</h3>
+            <p>Envoie une photo au bot avec une légende comme « Achat 18 € · Vente 35 € ». Vérifie la fiche proposée et touche <strong>Ajouter</strong>.</p>
+            <p class="muted">La boutique conserve les informations de la fiche. La photo sert à l’analyse uniquement.</p>
           </article>
           <article class="card telegram-health">
-            <p class="eyebrow">ÉTAT DU SERVICE</p><h3 id="telegram-health-title">En attente de configuration</h3>
-            <p id="telegram-health-copy" class="muted">Le bot fonctionnera tant que La boutique à Dadou restera ouverte sur cet ordinateur.</p>
-            <button id="telegram-disable" class="btn danger hidden">Désactiver Telegram</button>
+            <h3>Connexion du bot</h3>
+            <p id="telegram-health-copy" class="muted" role="status">Vérification de la connexion…</p>
+            <a id="telegram-bot-link" class="bot-link hidden" target="_blank" rel="noopener">Ouvrir le bot Telegram</a>
+            <button id="telegram-activate" type="button" class="btn primary hidden">Activer le bot</button>
           </article>
         </div>
       </section>

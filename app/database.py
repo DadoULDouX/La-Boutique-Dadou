@@ -145,6 +145,7 @@ def row_dict(row):
 
 
 def next_code(conn) -> str:
+    conn.execute("SELECT pg_advisory_xact_lock(682451, 1)")
     number = conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM items").fetchone()[0]
     return f"DAD-{number:05d}"
 

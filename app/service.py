@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+from contextlib import nullcontext
 from datetime import date
 from math import isfinite
 
@@ -77,13 +79,31 @@ def _get_or_create_product(conn, name, category_id):
     ).fetchone()[0]
 
 
-def list_items(search="", status="", category=""):
+def normalize_barcode(value):
+    code = re.sub(r"[\s-]+", "", str(value or "")).upper()
+    if code and not re.fullmatch(r"[A-Z0-9]{1,64}", code):
+        raise ValueError("Le code-barres doit contenir au plus 64 lettres ou chiffres.")
+    return code or None
+
+
+def list_items(search="", status="", category="", barcode=None):
     clauses = ["i.archived=0"]
     args = []
     if search:
-        clauses.append("(i.designation ILIKE ? OR i.serial_number ILIKE ? OR i.notes ILIKE ? OR i.code ILIKE ? OR p.name ILIKE ? OR COALESCE(s.transaction_ref,'') ILIKE ?)")
+        clauses.append("(i.designation ILIKE ? OR i.serial_number ILIKE ? OR i.notes ILIKE ? OR i.code ILIKE ? OR p.name ILIKE ? OR COALESCE(s.transaction_ref,'') ILIKE ? OR i.barcode ILIKE ?)")
         term = f"%{search.strip()}%"
-        args.extend([term] * 6)
+        args.extend([term] * 7)
+    if barcode is not None:
+        clauses.append("i.barcode IS NOT NULL AND i.barcode=ANY(?)")
+        code = normalize_barcode(barcode)
+        # UPC-A et EAN-13 avec un zéro initial représentent le même GTIN.
+        codes = [code] if code else []
+        if code and code.isdigit():
+            if len(code) == 12:
+                codes.append("0" + code)
+            elif len(code) == 13 and code.startswith("0"):
+                codes.append(code[1:])
+        args.append(codes)
     if status == "vente_en_cours":
         clauses.append("s.id IS NOT NULL AND s.finalized_at IS NULL")
     elif status == "vente_finalisee":
@@ -109,8 +129,8 @@ def list_items(search="", status="", category=""):
         return [dict(r) for r in conn.execute(sql, args)]
 
 
-def get_item(item_id):
-    with db() as conn:
+def get_item(item_id, *, connection=None):
+    with (db() if connection is None else nullcontext(connection)) as conn:
         row = conn.execute(ITEM_SELECT + " WHERE i.id=?", (item_id,)).fetchone()
         if not row:
             raise KeyError("Article introuvable.")
@@ -138,7 +158,7 @@ def list_item_sales(item_id):
     return [dict(row) for row in rows]
 
 
-def save_item(payload, item_id=None):
+def save_item(payload, item_id=None, *, connection=None):
     designation = str(payload.get("designation", "")).strip()
     if not designation:
         raise ValueError("La désignation est obligatoire.")
@@ -149,6 +169,7 @@ def save_item(payload, item_id=None):
     purchase_price = money(payload.get("purchase_price"), "prix d’achat")
     list_price = money(payload.get("list_price") or 0, "prix affiché")
     serial = str(payload.get("serial_number", "")).strip()
+    barcode = normalize_barcode(payload.get("barcode"))
     notes = str(payload.get("notes", "")).strip()
     status = str(payload.get("status") or "")
     inventory_mode = str(payload.get("inventory_mode") or "single")
@@ -162,7 +183,9 @@ def save_item(payload, item_id=None):
         raise ValueError("La quantité initiale doit être supérieure à zéro.")
     if inventory_mode == "single":
         initial_quantity = 1
-    with db() as conn:
+    with (db() if connection is None else nullcontext(connection)) as conn:
+        if not item_id:
+            code = next_code(conn)
         product_id = _get_or_create_product(conn, product_name, category_id)
         stamp = now_iso()
         if item_id:
@@ -176,19 +199,19 @@ def save_item(payload, item_id=None):
             inventory_mode = found["inventory_mode"]
             initial_quantity = found["initial_quantity"]
             conn.execute(
-                """UPDATE items SET product_id=?,designation=?,serial_number=?,purchase_price=?,
+                """UPDATE items SET product_id=?,designation=?,serial_number=?,barcode=?,purchase_price=?,
                    list_price=?,purchase_date=?,listed_date=?,notes=?,status=?,updated_at=? WHERE id=?""",
-                (product_id, designation, serial, purchase_price, list_price, purchase_date,
+                (product_id, designation, serial, barcode if "barcode" in payload else found["barcode"],
+                 purchase_price, list_price, purchase_date,
                  listed_date, notes, status, stamp, item_id),
             )
         else:
             status = "en_vente"
-            code = next_code(conn)
             row = conn.execute(
-                """INSERT INTO items(code,product_id,designation,serial_number,purchase_price,
+                """INSERT INTO items(code,product_id,designation,serial_number,barcode,purchase_price,
                    list_price,purchase_date,listed_date,status,notes,inventory_mode,initial_quantity,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-                (code, product_id, designation, serial, purchase_price, list_price,
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                (code, product_id, designation, serial, barcode, purchase_price, list_price,
                  purchase_date, listed_date, "en_vente", notes, inventory_mode, initial_quantity, stamp, stamp),
             )
             item_id = row.fetchone()[0]
@@ -196,7 +219,7 @@ def save_item(payload, item_id=None):
                 "INSERT INTO activity_log(kind,label,item_id,amount,occurred_on,created_at) VALUES(?,?,?,?,?,?)",
                 ("achat", f"Achat · {designation}", item_id, purchase_price, purchase_date, stamp),
             )
-    return get_item(item_id)
+        return get_item(item_id, connection=conn)
 
 
 def create_batch(payload):
@@ -225,8 +248,8 @@ def create_batch(payload):
                 raise ValueError(f"La catégorie de l’article {index + 1} est obligatoire.")
             allocated = (base + (1 if index < remainder else 0)) / 100
             list_price = money(entry.get("list_price") or 0, "prix affiché")
-            product_id = _get_or_create_product(conn, designation, category_id)
             code = next_code(conn)
+            product_id = _get_or_create_product(conn, designation, category_id)
             item_id = conn.execute(
                 """INSERT INTO items(code,product_id,batch_id,designation,serial_number,purchase_price,
                    list_price,purchase_date,listed_date,status,notes,inventory_mode,initial_quantity,created_at,updated_at)

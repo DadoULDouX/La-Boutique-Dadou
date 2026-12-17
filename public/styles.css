@@ -33,3 +33,9 @@ body.modal-open{overflow:hidden}.modal{align-items:end}.modal-panel,.modal-panel
 .listing-option input[type=checkbox]{width:18px;height:18px;flex-shrink:0;accent-color:var(--accent)}
 .listing-option span{overflow-wrap:anywhere}
 #listing-form button:disabled{opacity:.55;cursor:default}
+
+.barcode-preview{display:block;width:100%;max-height:300px;object-fit:contain;background:#252724;border-radius:12px}
+.barcode-results{display:grid;gap:8px}
+.barcode-results button{display:grid;gap:3px;text-align:left;white-space:normal}
+.barcode-results small{color:var(--muted)}
+#items-scan{flex-shrink:0}
