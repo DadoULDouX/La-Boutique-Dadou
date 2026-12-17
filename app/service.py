@@ -13,6 +13,9 @@ SELECT i.*, p.name AS product_name, p.category_id AS category_id,
        s.id AS sale_id, s.sale_price, s.platform, s.sale_date, s.transaction_ref,
        s.finalized_at, s.quantity AS sale_quantity, s.cost_basis, s.listing_id AS sale_listing_id,
        listing.id AS listing_id, listing.title AS listing_title,
+       COALESCE(listing.list_price,sl.list_price) AS listing_price,
+       listing_members.item_count AS listing_item_count,
+       listing_members.item_index AS listing_item_index,
        CASE WHEN s.id IS NULL THEN NULL ELSE ROUND(s.sale_price-s.cost_basis,2) END AS margin,
        CASE WHEN s.id IS NULL OR s.cost_basis=0 THEN NULL
             ELSE ROUND((s.sale_price-s.cost_basis)*100.0/s.cost_basis,1) END AS margin_rate,
@@ -33,9 +36,13 @@ LEFT JOIN sales s ON s.id=(
 LEFT JOIN sale_listings sl ON sl.id=s.listing_id
 LEFT JOIN watchlist w ON w.product_id=p.id AND w.active=1
 LEFT JOIN LATERAL (
-    SELECT l.id,l.title FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
+    SELECT l.id,l.title,l.list_price FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
     WHERE li.item_id=i.id AND l.status IN ('active','pending') LIMIT 1
 ) listing ON TRUE
+LEFT JOIN LATERAL (
+    SELECT COUNT(*) AS item_count, COUNT(*) FILTER (WHERE li.item_id<i.id) AS item_index
+    FROM sale_listing_items li WHERE li.listing_id=COALESCE(listing.id,s.listing_id)
+) listing_members ON TRUE
 """
 
 

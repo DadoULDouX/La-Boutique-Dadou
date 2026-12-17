@@ -11,6 +11,7 @@ function displayStatus(item){
 const canSellItem=i=>!i.listing_id&&['en_vente','reserve'].includes(i.status)&&!Number(i.pending_quantity)&&Number(i.available_quantity)>0;
 const today=()=>new Date().toISOString().slice(0,10);
 const euro=n=>new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(Number(n||0));
+const percent=new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1});
 const escapeHtml=s=>String(s??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 const fmtDate=s=>s?new Date(s+'T12:00:00').toLocaleDateString('fr-FR'):'—';
 
@@ -132,11 +133,51 @@ function renderItems(){
   bindInventoryActions(root);
 }
 
+function itemPriceEstimate(item){
+  const quantity=item.inventory_mode==='quantity';
+  const count=Number(item.listing_item_count);
+  const inLot=count>1&&item.listing_price!=null;
+  let price=null;
+  if(item.listing_price!=null&&count>0){
+    const cents=Math.round(Number(item.listing_price)*100);
+    price=(Math.floor(cents/count)+(Number(item.listing_item_index)<cents%count?1:0))/100;
+  }else if(Number(item.list_price)>0){
+    price=Number(item.list_price);
+  }
+  const costCents=Math.round(Number(item.purchase_price)*100)/(quantity?Number(item.initial_quantity):1);
+  const difference=price===null?null:Math.round(price*100)-costCents;
+  const margin=difference===null?null:(Math.sign(difference)*Math.round(Math.abs(difference))||0)/100;
+  return {price,margin,inLot,quantity,rate:difference!==null&&costCents>0?difference/costCents:null};
+}
+
+function estimateMarginClass(margin){
+  if(margin>0)return 'margin-positive';
+  return margin<0?'margin-negative':'';
+}
+
 function renderInventoryTable(items,stock=false){
-  const row=i=>{const status=displayStatus(i),st=stock&&status==='vente_en_cours'?'en_vente':status,quant=i.inventory_mode==='quantity',canSell=canSellItem(i);return `<tr><td><div class="item-main"><span class="item-icon">${escapeHtml(i.designation.slice(0,1).toUpperCase())}</span><div><strong>${escapeHtml(i.designation)}</strong><small>${i.code}${i.serial_number?' · '+escapeHtml(i.serial_number):''}${quant?` · ${i.available_quantity} disponible(s) sur ${i.initial_quantity}`:''}</small></div></div></td><td>${escapeHtml(i.category_name||'—')}</td><td>${euro(i.purchase_price)}<br><small class="muted">${quant?`${euro(i.unit_cost)} / unité · `:''}${fmtDate(i.purchase_date)}</small></td><td>${Number(i.list_price)>0?euro(i.list_price):'<span class="muted">Variable</span>'}</td><td><span class="status ${st}">${statusLabels[st]}</span></td><td>${st==='vente_finalisee'?`<span class="margin-positive">+${euro(i.margin)}</span><br><small class="muted">${i.platform}${quant?` · ${i.sale_quantity} unité(s)`:''}</small>`:'—'}</td><td><div class="table-actions">${canSell?`<button class="tiny-btn sell" data-sell="${i.id}">Vendre</button>`:''}<button class="tiny-btn" data-detail="${i.id}">Voir</button></div></td></tr>`};
+  const row=item=>{
+    const status=displayStatus(item);
+    const st=stock&&status==='vente_en_cours'?'en_vente':status;
+    const estimate=itemPriceEstimate(item);
+    return `<tr>
+      <td><div class="item-main">
+        <span class="item-icon">${escapeHtml(item.designation.slice(0,1).toUpperCase())}</span>
+        <div><strong>${escapeHtml(item.designation)}</strong><small>${escapeHtml(item.code)}${item.serial_number?' · '+escapeHtml(item.serial_number):''}${estimate.quantity?` · ${item.available_quantity} disponible(s) sur ${item.initial_quantity}`:''}</small></div>
+      </div></td>
+      <td>${escapeHtml(item.category_name||'—')}</td>
+      <td>${euro(item.purchase_price)}<br><small class="muted">${estimate.quantity?`${euro(item.unit_cost)} / unité · `:''}${fmtDate(item.purchase_date)}</small></td>
+      <td>${estimate.price===null?'<span class="muted">Non renseigné</span>':euro(estimate.price)}
+        ${estimate.inLot?'<br><small class="muted">Part du lot</small>':estimate.quantity&&estimate.price!==null?'<br><small class="muted">Par unité</small>':''}</td>
+      <td>${estimate.margin===null?'—':`<span class="${estimateMarginClass(estimate.margin)}">${euro(estimate.margin)}</span>${estimate.rate===null?'':`<br><small class="muted">${percent.format(estimate.rate)}${estimate.quantity?' / unité':''}</small>`}`}</td>
+      <td><span class="status ${st}">${statusLabels[st]}</span></td>
+      <td>${st==='vente_finalisee'?`<span class="margin-positive">+${euro(item.margin)}</span><br><small class="muted">${escapeHtml(item.platform)}${estimate.quantity?` · ${item.sale_quantity} unité(s)`:''}</small>`:'—'}</td>
+      <td><div class="table-actions">${canSellItem(item)?`<button class="tiny-btn sell" data-sell="${item.id}">Vendre</button>`:''}<button class="tiny-btn" data-detail="${item.id}">Voir</button></div></td>
+    </tr>`;
+  };
   return `<div class="card table-card"><div class="table-scroll"><table>
-    <thead><tr><th>Article</th><th>Catégorie</th><th>Achat</th><th>Prix affiché</th><th>Statut</th><th>Résultat</th><th></th></tr></thead>
-    <tbody>${items.length?items.map(row).join(''):'<tr><td colspan="7" class="group-empty">Aucun élément dans cette section.</td></tr>'}</tbody>
+    <thead><tr><th>Article</th><th>Catégorie</th><th>Achat</th><th>Prix affiché</th><th>Marge espérée</th><th>Statut</th><th>Résultat</th><th></th></tr></thead>
+    <tbody>${items.length?items.map(row).join(''):'<tr><td colspan="8" class="group-empty">Aucun élément dans cette section.</td></tr>'}</tbody>
   </table></div></div>`;
 }
 
@@ -183,8 +224,9 @@ async function showItem(id){
   const sales=i.inventory_mode==='quantity'?await api(`/api/items/${id}/sales`):[];
   const st=displayStatus(i);
   const quant=i.inventory_mode==='quantity',canSell=canSellItem(i);
+  const estimate=itemPriceEstimate(i);
   const history=quant?`<div class="sale-history"><h3>Ventes enregistrées</h3>${sales.filter(s=>!s.cancelled_at).length?sales.filter(s=>!s.cancelled_at).map(s=>`<div class="sale-history-row"><div><strong>${s.quantity} unité(s) · ${escapeHtml(s.platform)}</strong><small>${fmtDate(s.sale_date)} · ${s.finalized_at?'Finalisée':'En cours'}</small></div><div><strong>${euro(s.sale_price)}</strong><small class="${s.finalized_at?'margin-positive':''}">Marge ${euro(s.margin)}</small></div></div>`).join(''):'<p class="muted">Aucune vente enregistrée.</p>'}</div>`:'';
-  openModal(`<p class="eyebrow accent">${i.code}</p><h2>${escapeHtml(i.designation)}</h2><p><span class="status ${st}">${statusLabels[st]}</span></p><div class="detail-grid"><div class="detail"><small>${quant?'Achat global':'Prix d’achat'}</small><strong>${euro(i.purchase_price)}</strong>${quant?`<small>${euro(i.unit_cost)} / unité</small>`:''}</div><div class="detail"><small>Prix affiché</small><strong>${Number(i.list_price)>0?euro(i.list_price):'Variable'}</strong></div>${quant?`<div class="detail"><small>Stock disponible</small><strong>${i.available_quantity} / ${i.initial_quantity}</strong></div><div class="detail"><small>Déjà vendu</small><strong>${i.sold_quantity} unité(s)</strong></div>`:''}<div class="detail"><small>Mise en ligne</small><strong>${fmtDate(i.listed_date)}</strong></div><div class="detail"><small>N° de série</small><strong>${escapeHtml(i.serial_number||'Non renseigné')}</strong></div>${i.sale_id?`<div class="detail"><small>${st==='vente_en_cours'?'Vente en cours':'Dernière vente'} sur ${i.platform}</small><strong>${euro(i.sale_price)}</strong></div><div class="detail"><small>${st==='vente_finalisee'?'Marge réalisée':'Marge prévue'}</small><strong class="${st==='vente_finalisee'?'margin-positive':''}">${euro(i.margin)}</strong></div>`:''}</div>${i.notes?`<p class="muted">${escapeHtml(i.notes)}</p>`:''}${history}<div class="modal-action-row"><button id="edit-item" class="btn secondary">Modifier</button>${canSell?`<button id="sell-item" class="btn primary">${quant?'Enregistrer une vente partielle':'Passer en vente en cours'}</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="finalize-item" class="btn primary">✓ Vente finalisée</button>`:''}${!quant&&!i.listing_id&&i.status==='en_vente'?`<button id="reserve-item" class="btn secondary">Réserver</button>`:''}${!quant&&!i.listing_id&&i.status==='reserve'?`<button id="unreserve-item" class="btn secondary">Remettre en vente</button>`:''}${!quant&&!i.listing_id&&['en_vente','reserve'].includes(i.status)?`<button id="retire-item" class="btn secondary">Retirer de la vente</button>`:''}${!quant&&!i.listing_id&&i.status==='retire'?`<button id="unretire-item" class="btn secondary">Remettre en vente</button>`:''}${st==='vente_finalisee'?`<button id="watch-item" class="btn secondary">◎ À rechercher</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="cancel-sale" class="btn danger">Annuler la vente en cours</button>`:''}${i.listing_id?`<button id="open-item-listing" class="btn primary">Voir l’annonce</button>`:''}${!i.listing_id&&!i.sale_listing_id?`<button id="archive-item" class="btn danger">Archiver</button>`:''}</div>`);
+  openModal(`<p class="eyebrow accent">${i.code}</p><h2>${escapeHtml(i.designation)}</h2><p><span class="status ${st}">${statusLabels[st]}</span></p><div class="detail-grid"><div class="detail"><small>${quant?'Achat global':'Prix d’achat'}</small><strong>${euro(i.purchase_price)}</strong>${quant?`<small>${euro(i.unit_cost)} / unité</small>`:''}</div><div class="detail"><small>Prix affiché</small><strong>${estimate.price===null?'Non renseigné':euro(estimate.price)}</strong>${estimate.inLot?`<small>Part estimée du lot · ${euro(i.listing_price)} au total</small>`:estimate.quantity&&estimate.price!==null?'<small>Par unité</small>':''}</div><div class="detail"><small>${quant?'Marge espérée par unité':'Marge espérée'}</small><strong class="${estimateMarginClass(estimate.margin)}">${estimate.margin===null?'—':euro(estimate.margin)}</strong><small>${estimate.price===null?'Renseigner un prix pour calculer la marge':estimate.rate===null?'Taux non calculable avec un coût d’achat nul':`${percent.format(estimate.rate)} sur le coût d’achat`}</small></div>${quant?`<div class="detail"><small>Stock disponible</small><strong>${i.available_quantity} / ${i.initial_quantity}</strong></div><div class="detail"><small>Déjà vendu</small><strong>${i.sold_quantity} unité(s)</strong></div>`:''}<div class="detail"><small>Mise en ligne</small><strong>${fmtDate(i.listed_date)}</strong></div><div class="detail"><small>N° de série</small><strong>${escapeHtml(i.serial_number||'Non renseigné')}</strong></div>${i.sale_id?`<div class="detail"><small>${st==='vente_en_cours'?'Vente en cours':'Dernière vente'} sur ${i.platform}</small><strong>${euro(i.sale_price)}</strong></div><div class="detail"><small>${st==='vente_finalisee'?'Marge réalisée':'Marge prévue'}</small><strong class="${st==='vente_finalisee'?'margin-positive':''}">${euro(i.margin)}</strong></div>`:''}</div>${i.notes?`<p class="muted">${escapeHtml(i.notes)}</p>`:''}${history}<div class="modal-action-row"><button id="edit-item" class="btn secondary">Modifier</button>${canSell?`<button id="sell-item" class="btn primary">${quant?'Enregistrer une vente partielle':'Passer en vente en cours'}</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="finalize-item" class="btn primary">✓ Vente finalisée</button>`:''}${!quant&&!i.listing_id&&i.status==='en_vente'?`<button id="reserve-item" class="btn secondary">Réserver</button>`:''}${!quant&&!i.listing_id&&i.status==='reserve'?`<button id="unreserve-item" class="btn secondary">Remettre en vente</button>`:''}${!quant&&!i.listing_id&&['en_vente','reserve'].includes(i.status)?`<button id="retire-item" class="btn secondary">Retirer de la vente</button>`:''}${!quant&&!i.listing_id&&i.status==='retire'?`<button id="unretire-item" class="btn secondary">Remettre en vente</button>`:''}${st==='vente_finalisee'?`<button id="watch-item" class="btn secondary">◎ À rechercher</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="cancel-sale" class="btn danger">Annuler la vente en cours</button>`:''}${i.listing_id?`<button id="open-item-listing" class="btn primary">Voir l’annonce</button>`:''}${!i.listing_id&&!i.sale_listing_id?`<button id="archive-item" class="btn danger">Archiver</button>`:''}</div>`);
   $('#edit-item').onclick=()=>showItemForm(i);if($('#sell-item'))$('#sell-item').onclick=()=>showSell(i.id,i);if($('#finalize-item'))$('#finalize-item').onclick=()=>finalizeSale(i.id);if($('#reserve-item'))$('#reserve-item').onclick=()=>setStatus(i.id,'reserve');if($('#unreserve-item'))$('#unreserve-item').onclick=()=>setStatus(i.id,'en_vente');if($('#retire-item'))$('#retire-item').onclick=()=>setStatus(i.id,'retire');if($('#unretire-item'))$('#unretire-item').onclick=()=>setStatus(i.id,'en_vente');if($('#watch-item'))$('#watch-item').onclick=()=>showWatchForm(i);if($('#cancel-sale'))$('#cancel-sale').onclick=()=>cancelSale(i.id);if($('#archive-item'))$('#archive-item').onclick=()=>archiveItem(i.id);
   if($('#open-item-listing'))$('#open-item-listing').onclick=async()=>{closeModal();await navigate('listings');showListing(i.listing_id)};
 }
@@ -266,7 +308,7 @@ async function loadListings(){
           </div>`).join('')}${published.map(item=>`
           <div class="listing-row pending-sale-row">
             <div><strong>${escapeHtml(item.designation)}</strong><small>${escapeHtml(item.code)} · ${fmtDate(item.listed_date)}${item.inventory_mode==='quantity'?` · ${item.available_quantity} disponible(s)`:''}</small></div>
-            <b>${Number(item.list_price)>0?euro(item.list_price)+(item.inventory_mode==='quantity'?' / unité':''):'Prix variable'}</b>
+            <b>${Number(item.list_price)>0?euro(item.list_price)+(item.inventory_mode==='quantity'?' / unité':''):'Prix non renseigné'}</b>
             <span class="table-actions">
               <button type="button" class="tiny-btn sell" data-published-sell="${item.id}">Vendre</button>
               <button type="button" class="tiny-btn" data-published-detail="${item.id}">Voir</button>
@@ -366,7 +408,6 @@ async function showOfferForm(recording=false){
     const options=$$('.listing-option',form);
     const price=form.elements.price;
     const submit=$('button[type="submit"]',form);
-    const rateFormat=new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1});
     const selection=()=>$$('input[name="offers"]:checked',form).map(input=>offers[Number(input.value)]);
 
     const update=()=>{
@@ -382,8 +423,8 @@ async function showOfferForm(recording=false){
       const marginOutput=$('#offer-margin');
       marginOutput.textContent=margin===null?'—':euro(margin/100);
       marginOutput.classList.toggle('margin-positive',margin!==null&&margin>0);
-      marginOutput.classList.toggle('offer-margin-loss',margin!==null&&margin<0);
-      $('#offer-rate').textContent=margin!==null&&cost>0?rateFormat.format(margin/cost):'—';
+      marginOutput.classList.toggle('margin-negative',margin!==null&&margin<0);
+      $('#offer-rate').textContent=margin!==null&&cost>0?percent.format(margin/cost):'—';
       const canGroup=selected.length>=2&&selected.every(offer=>offer.listing);
       submit.classList.toggle('hidden',!recording&&!canGroup);
       submit.disabled=!canGroup||margin===null;

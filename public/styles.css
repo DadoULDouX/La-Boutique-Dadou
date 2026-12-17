@@ -14,7 +14,7 @@ body.modal-open{overflow:hidden}.modal{align-items:end}.modal-panel,.modal-panel
 .listing-list{padding:0}
 .listing-toolbar-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .offer-results{margin:0}
-.offer-margin-loss{color:var(--danger)}
+.margin-negative{color:var(--danger)}
 @media(max-width:600px){
   #listings-view .view-toolbar{display:grid}
   .listing-toolbar-actions{justify-content:flex-start}
