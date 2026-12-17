@@ -294,6 +294,93 @@ function showPublishedItem(item){
   };
 }
 
+$('#simulate-offer').onclick=async()=>{
+  try{
+    const [listings,publishedItems]=await Promise.all([
+      api('/api/sale-listings'),
+      api('/api/items?status=legacy_published')
+    ]);
+    if(state.view!=='listings')return;
+    const offers=[
+      ...listings.filter(listing=>listing.status==='active').map(listing=>({
+        title:listing.title, count:listing.items.length, cost:listing.purchase_cost,
+        references:listing.items.map(item=>item.code+' '+item.designation).join(' ')
+      })),
+      ...publishedItems.filter(item=>item.inventory_mode==='single').map(item=>({
+        title:item.designation, count:1, cost:item.purchase_price, references:item.code
+      }))
+    ].sort((a,b)=>a.title.localeCompare(b.title,'fr'));
+    if(!offers.length){
+      toast('Aucune annonce d’articles unitaires à sélectionner.');
+      return;
+    }
+
+    openModal(`<h2>Simuler une offre</h2>
+      <form class="form-grid" id="offer-form">
+        <fieldset class="span-2 listing-picker">
+          <legend>Annonces concernées</legend>
+          <label>Rechercher une annonce<input name="search" type="search" placeholder="Titre, article ou référence"></label>
+          <p id="offer-empty" class="muted hidden">Aucune annonce ne correspond à la recherche.</p>
+          <div class="listing-picker-options">${offers.map((offer,index)=>`
+            <label class="listing-option">
+              <input type="checkbox" name="offers" value="${index}">
+              <span><strong>${escapeHtml(offer.title)}</strong><small>${offer.count} ${offer.count===1?'article':'articles'} · Achat ${euro(offer.cost)}</small></span>
+            </label>`).join('')}</div>
+        </fieldset>
+        <label class="span-2">Montant total proposé<input name="price" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0,00 €"></label>
+        <div class="span-2" aria-live="polite">
+          <p id="offer-selection" class="muted"></p>
+          <div class="detail-grid offer-results">
+            <div class="detail"><small>Coût d’achat total</small><strong id="offer-cost">—</strong></div>
+            <div class="detail"><small>Marge brute estimée</small><strong id="offer-margin">—</strong></div>
+            <div class="detail"><small>Rentabilité sur coût d’achat</small><strong id="offer-rate">—</strong></div>
+          </div>
+          <p class="muted">Estimation hors frais et livraison.</p>
+        </div>
+        <div class="form-actions"><button type="button" class="btn secondary" data-close>Fermer</button></div>
+      </form>`);
+
+    const form=$('#offer-form');
+    const options=$$('.listing-option',form);
+    const price=form.elements.price;
+    const rateFormat=new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1});
+
+    const update=()=>{
+      const selected=$$('input[name="offers"]:checked',form).map(input=>offers[Number(input.value)]);
+      const units=selected.reduce((sum,offer)=>sum+offer.count,0);
+      $('#offer-selection').textContent=selected.length?
+        `${selected.length} ${selected.length===1?'annonce':'annonces'} · ${units} ${units===1?'article':'articles'}`:
+        'Sélectionne les annonces incluses dans l’offre.';
+      const cost=selected.reduce((sum,offer)=>sum+Math.round(offer.cost*100),0);
+      const offered=Math.round(price.valueAsNumber*100);
+      const margin=selected.length&&price.validity.valid&&Number.isFinite(offered)?offered-cost:null;
+      $('#offer-cost').textContent=selected.length?euro(cost/100):'—';
+      const marginOutput=$('#offer-margin');
+      marginOutput.textContent=margin===null?'—':euro(margin/100);
+      marginOutput.classList.toggle('margin-positive',margin!==null&&margin>0);
+      marginOutput.classList.toggle('offer-margin-loss',margin!==null&&margin<0);
+      $('#offer-rate').textContent=margin!==null&&cost>0?rateFormat.format(margin/cost):'—';
+    };
+
+    const filter=()=>{
+      const query=searchText(form.elements.search.value.trim());
+      let anyVisible=false;
+      options.forEach((label,index)=>{
+        const offer=offers[index];
+        const visible=$('input',label).checked||searchText(`${offer.title} ${offer.references}`).includes(query);
+        label.classList.toggle('hidden',!visible);
+        anyVisible=anyVisible||visible;
+      });
+      $('#offer-empty').classList.toggle('hidden',anyVisible);
+    };
+
+    form.elements.search.oninput=filter;
+    form.oninput=update;
+    form.onsubmit=e=>e.preventDefault();
+    update();
+  }catch(err){toast(err.message,true)}
+};
+
 $('#new-listing').onclick=async()=>{
   try{
     const items=(await api('/api/items?status=available')).filter(

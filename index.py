@@ -109,7 +109,7 @@ def health():
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 5})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 6})
 
 
 @app.route("/api/auth/state")

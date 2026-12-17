@@ -388,7 +388,8 @@ def list_sale_listings():
         return [dict(row) for row in conn.execute(
             """SELECT l.*,json_agg(json_build_object('id',i.id,'code',i.code,'designation',i.designation)
                    ORDER BY i.designation,i.id) AS items,
-                   SUM(s.sale_price) AS sale_price, MAX(s.platform) AS sale_platform
+                   SUM(s.sale_price) AS sale_price, MAX(s.platform) AS sale_platform,
+                   SUM(i.purchase_price) AS purchase_cost
                FROM sale_listings l JOIN sale_listing_items li ON li.listing_id=l.id
                JOIN items i ON i.id=li.item_id
                LEFT JOIN sales s ON s.item_id=i.id AND s.listing_id=l.id AND s.cancelled_at IS NULL

@@ -12,6 +12,13 @@ body.modal-open{overflow:hidden}.modal{align-items:end}.modal-panel,.modal-panel
 .status.listed{background:#e9f1ec;color:#416a56}
 .sidebar{overflow-y:auto}
 .listing-list{padding:0}
+.listing-toolbar-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.offer-results{margin:0}
+.offer-margin-loss{color:var(--danger)}
+@media(max-width:600px){
+  #listings-view .view-toolbar{display:grid}
+  .listing-toolbar-actions{justify-content:flex-start}
+}
 .pending-sale-row .table-actions{flex-wrap:wrap}
 .listing-row,.listing-contents li{display:flex;align-items:center;gap:12px;padding:12px 16px}
 .listing-row+.listing-row,.listing-contents li+li{border-top:1px solid var(--line)}
