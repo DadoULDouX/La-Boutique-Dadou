@@ -82,9 +82,15 @@ def list_items(search="", status="", category=""):
     elif status == "vente_finalisee":
         clauses.append("i.status='vendu' AND s.finalized_at IS NOT NULL")
     elif status == "listed":
-        clauses.append("listing.id IS NOT NULL AND (s.id IS NULL OR s.finalized_at IS NOT NULL)")
+        clauses.append("""(listing.id IS NOT NULL OR (i.legacy_published AND i.status='en_vente'))
+                          AND (s.id IS NULL OR s.finalized_at IS NOT NULL)""")
+    elif status in {"legacy_published", "available"}:
+        clauses.append("i.status='en_vente' AND listing.id IS NULL AND (s.id IS NULL OR s.finalized_at IS NOT NULL)")
+        if status == "legacy_published":
+            clauses.append("""i.legacy_published AND i.initial_quantity > COALESCE((
+                              SELECT SUM(v.quantity) FROM sales v WHERE v.item_id=i.id AND v.cancelled_at IS NULL),0)""")
     elif status == "en_vente":
-        clauses.append("i.status='en_vente' AND listing.id IS NULL")
+        clauses.append("i.status='en_vente' AND listing.id IS NULL AND NOT i.legacy_published")
     elif status:
         clauses.append("i.status=?")
         args.append(status)
@@ -366,6 +372,15 @@ def archive_item(item_id):
         ).fetchone():
             raise ValueError("Cet article fait partie d’une annonce vendue conservée dans la comptabilité.")
         conn.execute("UPDATE items SET archived=1,updated_at=? WHERE id=?", (now_iso(), item_id))
+
+
+def withdraw_legacy_publication(item_id):
+    with db() as conn:
+        _lock_item(conn, item_id)
+        _ensure_unlisted(conn, item_id)
+        conn.execute("UPDATE items SET legacy_published=false,updated_at=? WHERE id=? AND legacy_published",
+                     (now_iso(), item_id))
+    return {"ok": True}
 
 
 def list_sale_listings():

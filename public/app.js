@@ -5,7 +5,7 @@ const platformColors={Vinted:'#5f8d79',Leboncoin:'#b56d3b',eBay:'#746c92',Autre:
 const statusLabels={en_vente:'En stock',listed:'En annonce',reserve:'Réservé',vente_en_cours:'Vente en cours',vente_finalisee:'Vente finalisée',retire:'Retiré'};
 function displayStatus(item){
   if(Number(item.pending_quantity)>0)return 'vente_en_cours';
-  if(item.listing_id)return 'listed';
+  if(item.listing_id||(item.legacy_published&&item.status==='en_vente'))return 'listed';
   return item.status==='vendu'?'vente_finalisee':item.status;
 }
 const canSellItem=i=>!i.listing_id&&['en_vente','reserve'].includes(i.status)&&!Number(i.pending_quantity)&&Number(i.available_quantity)>0;
@@ -188,7 +188,7 @@ async function showItem(id){
   $('#edit-item').onclick=()=>showItemForm(i);if($('#sell-item'))$('#sell-item').onclick=()=>showSell(i.id,i);if($('#finalize-item'))$('#finalize-item').onclick=()=>finalizeSale(i.id);if($('#reserve-item'))$('#reserve-item').onclick=()=>setStatus(i.id,'reserve');if($('#unreserve-item'))$('#unreserve-item').onclick=()=>setStatus(i.id,'en_vente');if($('#retire-item'))$('#retire-item').onclick=()=>setStatus(i.id,'retire');if($('#unretire-item'))$('#unretire-item').onclick=()=>setStatus(i.id,'en_vente');if($('#watch-item'))$('#watch-item').onclick=()=>showWatchForm(i);if($('#cancel-sale'))$('#cancel-sale').onclick=()=>cancelSale(i.id);if($('#archive-item'))$('#archive-item').onclick=()=>archiveItem(i.id);
   if($('#open-item-listing'))$('#open-item-listing').onclick=async()=>{closeModal();await navigate('listings');showListing(i.listing_id)};
 }
-function showSell(id,i=state.items.find(x=>x.id===id)){const quant=i?.inventory_mode==='quantity';openModal(`<p class="eyebrow accent">VENTE EN COURS</p><h2>${escapeHtml(i?.designation||'Article')}</h2><p class="muted">Cette vente ne sera comptabilisée qu’après sa finalisation.${quant?` Stock actuellement disponible : ${i.available_quantity} unité(s).`:''}</p><form id="sell-form" class="form-grid">${quant?`<label>Quantité vendue *<input name="quantity" type="number" min="1" max="${i.available_quantity}" step="1" value="1" required></label>`:'<input type="hidden" name="quantity" value="1">'}<label>${quant?'Prix total de cette vente':'Prix réellement vendu'} *<input name="sale_price" type="number" min="0" step="0.01" value="${i?.list_price||''}" required></label><label>Plateforme *<select name="platform" required><option value="">Sélectionner…</option><option>Vinted</option><option>Leboncoin</option><option>eBay</option><option>Autre</option></select></label><label>Date de vente *<input name="sale_date" type="date" value="${today()}" required></label><label>Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label><div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary">Confirmer la vente en cours</button></div></form>`);$('#sell-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/items/${id}/sell`,{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});closeModal();toast('La vente est maintenant en cours.');await Promise.all([loadItems(),loadDashboard()])}catch(err){toast(err.message,true)}}}
+function showSell(id,i=state.items.find(x=>x.id===id)){const quant=i?.inventory_mode==='quantity';openModal(`<p class="eyebrow accent">VENTE EN COURS</p><h2>${escapeHtml(i?.designation||'Article')}</h2><p class="muted">Cette vente ne sera comptabilisée qu’après sa finalisation.${quant?` Stock actuellement disponible : ${i.available_quantity} unité(s).`:''}</p><form id="sell-form" class="form-grid">${quant?`<label>Quantité vendue *<input name="quantity" type="number" min="1" max="${i.available_quantity}" step="1" value="1" required></label>`:'<input type="hidden" name="quantity" value="1">'}<label>${quant?'Prix total de cette vente':'Prix réellement vendu'} *<input name="sale_price" type="number" min="0" step="0.01" value="${i?.list_price||''}" required></label><label>Plateforme *<select name="platform" required><option value="">Sélectionner…</option><option>Vinted</option><option>Leboncoin</option><option>eBay</option><option>Autre</option></select></label><label>Date de vente *<input name="sale_date" type="date" value="${today()}" required></label><label>Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label><div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary">Confirmer la vente en cours</button></div></form>`);$('#sell-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/items/${id}/sell`,{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});closeModal();toast('La vente est maintenant en cours.');await refreshInventoryViews()}catch(err){toast(err.message,true)}}}
 async function finalizeSale(id,button){
   await updateIndividualSale(id,'finalize-sale','Vente finalisée et intégrée aux résultats.',button);
 }
@@ -220,9 +220,10 @@ async function archiveItem(id){if(!confirm('Archiver cet article ? Il ne figurer
 async function loadListings(){
   const root=$('#listings-groups');
   try{
-    const [listings,pendingItems]=await Promise.all([
+    const [listings,pendingItems,publishedItems]=await Promise.all([
       api('/api/sale-listings'),
-      api('/api/items?status=vente_en_cours')
+      api('/api/items?status=vente_en_cours'),
+      api('/api/items?status=legacy_published')
     ]);
     state.listings=listings;
     const directSales=pendingItems.filter(item=>!item.listing_id);
@@ -234,7 +235,8 @@ async function loadListings(){
     root.innerHTML=groups.map(([status,title,empty])=>{
       const entries=listings.filter(listing=>listing.status===status);
       const individual=status==='pending'?directSales:[];
-      const count=entries.length+individual.length;
+      const published=status==='active'?publishedItems:[];
+      const count=entries.length+individual.length+published.length;
       return `<section class="inventory-group ${status}">
         <div class="inventory-group-head"><h3>${title}</h3><span>${count}</span></div>
         ${count?`<div class="card listing-list">${entries.map(listing=>`
@@ -250,20 +252,51 @@ async function loadListings(){
               <button type="button" class="tiny-btn sell" data-finalize="${item.id}">Finaliser</button>
               <button type="button" class="tiny-btn" data-detail="${item.id}">Voir</button>
             </span>
+          </div>`).join('')}${published.map(item=>`
+          <div class="listing-row pending-sale-row">
+            <div><strong>${escapeHtml(item.designation)}</strong><small>${escapeHtml(item.code)} · ${fmtDate(item.listed_date)}${item.inventory_mode==='quantity'?` · ${item.available_quantity} disponible(s)`:''}</small></div>
+            <b>${Number(item.list_price)>0?euro(item.list_price)+(item.inventory_mode==='quantity'?' / unité':''):'Prix variable'}</b>
+            <span class="table-actions">
+              <button type="button" class="tiny-btn sell" data-published-sell="${item.id}">Vendre</button>
+              <button type="button" class="tiny-btn" data-published-detail="${item.id}">Voir</button>
+            </span>
           </div>`).join('')}</div>`:`<div class="card listing-list"><p class="group-empty">${empty}</p></div>`}
         </section>`;
     }).join('');
     $$('[data-listing]').forEach(button=>button.onclick=()=>showListing(Number(button.dataset.listing)));
     bindInventoryActions(root);
+    const publishedById=new Map(publishedItems.map(item=>[String(item.id),item]));
+    $$('[data-published-sell]',root).forEach(button=>button.onclick=()=>{
+      const item=publishedById.get(button.dataset.publishedSell);
+      showSell(item.id,item);
+    });
+    $$('[data-published-detail]',root).forEach(button=>button.onclick=()=>showPublishedItem(publishedById.get(button.dataset.publishedDetail)));
   }catch(err){
     state.listings=[];
     $('#listings-groups').textContent=err.message;
   }
 }
 
+function showPublishedItem(item){
+  openModal(`<h2>${escapeHtml(item.designation)}</h2>
+    <p class="muted">${escapeHtml(item.code)} · Mise en ligne le ${fmtDate(item.listed_date)}</p>
+    <div class="modal-action-row">
+      <button type="button" class="btn primary" id="sell-published-item">Enregistrer la vente</button>
+      <button type="button" class="btn secondary" id="view-published-item">Voir la fiche</button>
+      <button type="button" class="btn secondary" id="withdraw-published-item">Retirer l’annonce</button>
+    </div>`);
+  $('#sell-published-item').onclick=()=>showSell(item.id,item);
+  $('#view-published-item').onclick=()=>showItem(item.id);
+  $('#withdraw-published-item').onclick=async e=>{
+    if(confirm('Retirer cette annonce de ton suivi ?')){
+      await updateIndividualSale(item.id,'withdraw-publication','Annonce retirée.',e.currentTarget);
+    }
+  };
+}
+
 $('#new-listing').onclick=async()=>{
   try{
-    const items=(await api('/api/items?status=en_vente')).filter(
+    const items=(await api('/api/items?status=available')).filter(
       item=>item.inventory_mode==='single'&&canSellItem(item)
     );
     if(state.view!=='listings')return;

@@ -104,11 +104,12 @@ def public_file(name):
 def health():
     try:
         with db() as conn:
-            conn.execute("SELECT 1 FROM sale_listings LIMIT 0").fetchone()
+            conn.execute("SELECT 1 FROM sale_listings LIMIT 0")
+            conn.execute("SELECT legacy_published FROM items LIMIT 0")
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 4})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 5})
 
 
 @app.route("/api/auth/state")
@@ -239,6 +240,8 @@ def api_post(path):
             return jsonify(service.finalize_sale(item_id))
         if action == "status":
             return jsonify(service.change_status(item_id, payload.get("status")))
+        if action == "withdraw-publication":
+            return jsonify(service.withdraw_legacy_publication(item_id))
     return jsonify({"error": "Route inconnue."}), 404
 
 
