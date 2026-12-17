@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from math import isfinite
 
 from .database import db, money, next_code, now_iso, row_dict, safe_date
 
@@ -10,11 +11,12 @@ ITEM_SELECT = """
 SELECT i.*, p.name AS product_name, p.category_id AS category_id,
        c.name AS category_name, c.color AS category_color,
        s.id AS sale_id, s.sale_price, s.platform, s.sale_date, s.transaction_ref,
-       s.finalized_at, s.quantity AS sale_quantity, s.cost_basis,
+       s.finalized_at, s.quantity AS sale_quantity, s.cost_basis, s.listing_id AS sale_listing_id,
+       listing.id AS listing_id, listing.title AS listing_title,
        CASE WHEN s.id IS NULL THEN NULL ELSE ROUND(s.sale_price-s.cost_basis,2) END AS margin,
        CASE WHEN s.id IS NULL OR s.cost_basis=0 THEN NULL
             ELSE ROUND((s.sale_price-s.cost_basis)*100.0/s.cost_basis,1) END AS margin_rate,
-       CASE WHEN s.id IS NULL THEN NULL ELSE (s.sale_date::date-i.listed_date::date) END AS sale_days,
+       CASE WHEN s.id IS NULL THEN NULL ELSE (s.sale_date::date-COALESCE(sl.listed_date,i.listed_date)::date) END AS sale_days,
        ROUND(i.purchase_price*1.0/i.initial_quantity,2) AS unit_cost,
        COALESCE((SELECT SUM(sx.quantity) FROM sales sx WHERE sx.item_id=i.id AND sx.cancelled_at IS NULL AND sx.finalized_at IS NOT NULL),0) AS sold_quantity,
        COALESCE((SELECT SUM(sx.quantity) FROM sales sx WHERE sx.item_id=i.id AND sx.cancelled_at IS NULL AND sx.finalized_at IS NULL),0) AS pending_quantity,
@@ -28,7 +30,12 @@ LEFT JOIN sales s ON s.id=(
     SELECT sx.id FROM sales sx WHERE sx.item_id=i.id AND sx.cancelled_at IS NULL
     ORDER BY CASE WHEN sx.finalized_at IS NULL THEN 0 ELSE 1 END, sx.id DESC LIMIT 1
 )
+LEFT JOIN sale_listings sl ON sl.id=s.listing_id
 LEFT JOIN watchlist w ON w.product_id=p.id AND w.active=1
+LEFT JOIN LATERAL (
+    SELECT l.id,l.title FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
+    WHERE li.item_id=i.id AND l.status IN ('active','pending') LIMIT 1
+) listing ON TRUE
 """
 
 
@@ -74,6 +81,10 @@ def list_items(search="", status="", category=""):
         clauses.append("s.id IS NOT NULL AND s.finalized_at IS NULL")
     elif status == "vente_finalisee":
         clauses.append("i.status='vendu' AND s.finalized_at IS NOT NULL")
+    elif status == "listed":
+        clauses.append("listing.id IS NOT NULL AND (s.id IS NULL OR s.finalized_at IS NOT NULL)")
+    elif status == "en_vente":
+        clauses.append("i.status='en_vente' AND listing.id IS NULL")
     elif status:
         clauses.append("i.status=?")
         args.append(status)
@@ -121,7 +132,7 @@ def save_item(payload, item_id=None):
     product_name = str(payload.get("product_name") or designation).strip()
     category_id = payload.get("category_id") or None
     purchase_date = safe_date(str(payload.get("purchase_date", "")), "achat")
-    listed_date = safe_date(str(payload.get("listed_date", "")), "mise en ligne")
+    listed_date = safe_date(str(payload.get("listed_date") or purchase_date), "mise en ligne")
     purchase_price = money(payload.get("purchase_price"), "prix d’achat")
     list_price = money(payload.get("list_price") or 0, "prix affiché")
     serial = str(payload.get("serial_number", "")).strip()
@@ -142,13 +153,13 @@ def save_item(payload, item_id=None):
         product_id = _get_or_create_product(conn, product_name, category_id)
         stamp = now_iso()
         if item_id:
-            found = conn.execute("SELECT id,status,inventory_mode,initial_quantity FROM items WHERE id=?", (item_id,)).fetchone()
-            if not found:
-                raise KeyError("Article introuvable.")
+            found = _lock_item(conn, item_id)
             if not status:
                 status = found["status"]
             if status not in {"en_vente", "reserve", "vendu", "retire"}:
                 status = found["status"]
+            if status != found["status"]:
+                _ensure_unlisted(conn, item_id)
             inventory_mode = found["inventory_mode"]
             initial_quantity = found["initial_quantity"]
             conn.execute(
@@ -223,20 +234,41 @@ def change_status(item_id, status):
     if status not in {"en_vente", "reserve", "retire"}:
         raise ValueError("Ce changement de statut n’est pas autorisé.")
     with db() as conn:
-        exists = conn.execute("SELECT id FROM items WHERE id=?", (item_id,)).fetchone()
-        if not exists:
-            raise KeyError("Article introuvable.")
+        _lock_item(conn, item_id)
+        _ensure_unlisted(conn, item_id)
         conn.execute("UPDATE items SET status=?,updated_at=? WHERE id=?", (status, now_iso(), item_id))
     return get_item(item_id)
 
 
-def sell_item(item_id, payload):
+def _sale_details(payload):
     price = money(payload.get("sale_price"), "prix de vente")
     platform = str(payload.get("platform", ""))
     if platform not in {"Vinted", "Leboncoin", "eBay", "Autre"}:
         raise ValueError("Veuillez sélectionner une plateforme.")
     sale_date = safe_date(str(payload.get("sale_date", "")), "vente")
     ref = str(payload.get("transaction_ref", "")).strip()
+    return price, platform, sale_date, ref
+
+
+def _lock_item(conn, item_id):
+    item = conn.execute("SELECT * FROM items WHERE id=? FOR UPDATE", (item_id,)).fetchone()
+    if not item or item["archived"]:
+        raise KeyError("Article introuvable.")
+    return item
+
+
+def _ensure_unlisted(conn, item_id):
+    linked = conn.execute(
+        """SELECT 1 FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
+           WHERE li.item_id=? AND l.status IN ('active','pending')""",
+        (item_id,),
+    ).fetchone()
+    if linked:
+        raise ValueError("Gérez cet article depuis son annonce dans « En vente ».")
+
+
+def sell_item(item_id, payload):
+    price, platform, sale_date, ref = _sale_details(payload)
     try:
         quantity = int(payload.get("quantity") or 1)
     except Exception as exc:
@@ -244,12 +276,8 @@ def sell_item(item_id, payload):
     if quantity < 1:
         raise ValueError("La quantité vendue doit être supérieure à zéro.")
     with db() as conn:
-        item = conn.execute(
-            "SELECT designation,status,inventory_mode,initial_quantity,purchase_price FROM items WHERE id=?",
-            (item_id,),
-        ).fetchone()
-        if not item:
-            raise KeyError("Article introuvable.")
+        item = _lock_item(conn, item_id)
+        _ensure_unlisted(conn, item_id)
         if conn.execute(
             "SELECT 1 FROM sales WHERE item_id=? AND cancelled_at IS NULL AND finalized_at IS NULL", (item_id,)
         ).fetchone():
@@ -287,6 +315,8 @@ def sell_item(item_id, payload):
 
 def finalize_sale(item_id):
     with db() as conn:
+        _lock_item(conn, item_id)
+        _ensure_unlisted(conn, item_id)
         sale = conn.execute(
             """SELECT s.id,s.sale_price,s.sale_date,s.platform,s.quantity,i.designation,
                       i.inventory_mode,i.initial_quantity
@@ -313,6 +343,8 @@ def finalize_sale(item_id):
 
 def cancel_sale(item_id):
     with db() as conn:
+        _lock_item(conn, item_id)
+        _ensure_unlisted(conn, item_id)
         sale = conn.execute(
             "SELECT id FROM sales WHERE item_id=? AND cancelled_at IS NULL AND finalized_at IS NULL", (item_id,)
         ).fetchone()
@@ -326,7 +358,113 @@ def cancel_sale(item_id):
 
 def archive_item(item_id):
     with db() as conn:
+        conn.execute("SELECT id FROM items WHERE id=? FOR UPDATE", (item_id,))
+        _ensure_unlisted(conn, item_id)
+        if conn.execute(
+            "SELECT 1 FROM sales WHERE item_id=? AND listing_id IS NOT NULL AND finalized_at IS NOT NULL",
+            (item_id,),
+        ).fetchone():
+            raise ValueError("Cet article fait partie d’une annonce vendue conservée dans la comptabilité.")
         conn.execute("UPDATE items SET archived=1,updated_at=? WHERE id=?", (now_iso(), item_id))
+
+
+def list_sale_listings():
+    with db() as conn:
+        return [dict(row) for row in conn.execute(
+            """SELECT l.*,json_agg(json_build_object('id',i.id,'code',i.code,'designation',i.designation)
+                   ORDER BY i.designation,i.id) AS items,
+                   SUM(s.sale_price) AS sale_price
+               FROM sale_listings l JOIN sale_listing_items li ON li.listing_id=l.id
+               JOIN items i ON i.id=li.item_id
+               LEFT JOIN sales s ON s.item_id=i.id AND s.listing_id=l.id AND s.cancelled_at IS NULL
+               WHERE l.status<>'withdrawn' GROUP BY l.id ORDER BY l.listed_date DESC,l.id DESC"""
+        )]
+
+
+def create_sale_listing(payload):
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        raise ValueError("Le titre de l’annonce est obligatoire.")
+    item_ids = payload.get("item_ids")
+    if (not isinstance(item_ids, list) or not item_ids
+            or any(type(item_id) is not int or item_id < 1 for item_id in item_ids)
+            or len(set(item_ids)) != len(item_ids)):
+        raise ValueError("Sélectionnez un ou plusieurs articles distincts du stock.")
+    price = money(payload.get("list_price"), "prix affiché")
+    platform = str(payload.get("platform") or "")
+    listed_date = safe_date(payload.get("listed_date"), "mise en ligne")
+    if not isfinite(price):
+        raise ValueError("Le prix affiché est invalide.")
+    if platform not in {"Vinted", "Leboncoin", "eBay", "Autre"}:
+        raise ValueError("Veuillez sélectionner une plateforme.")
+    with db() as conn:
+        for item_id in sorted(item_ids):
+            item = _lock_item(conn, item_id)
+            _ensure_unlisted(conn, item_id)
+            sold = conn.execute("SELECT 1 FROM sales WHERE item_id=? AND cancelled_at IS NULL", (item_id,)).fetchone()
+            if item["inventory_mode"] != "single" or item["status"] != "en_vente" or sold:
+                raise ValueError(f"« {item['designation']} » n’est plus disponible pour cette annonce.")
+        listing_id = conn.execute(
+            "INSERT INTO sale_listings(title,list_price,platform,listed_date) VALUES(?,?,?,?) RETURNING id",
+            (title, price, platform, listed_date),
+        ).fetchone()[0]
+        conn.executemany(
+            "INSERT INTO sale_listing_items(listing_id,item_id) VALUES(?,?)",
+            [(listing_id, item_id) for item_id in item_ids],
+        )
+    return {"id": listing_id}
+
+
+def change_sale_listing(listing_id, action, payload):
+    transitions = {"withdraw": ("active", "withdrawn"), "sell": ("active", "pending"),
+                   "cancel-sale": ("pending", "active"), "finalize-sale": ("pending", "sold")}
+    if action not in transitions:
+        raise ValueError("Cette action n’est pas disponible pour l’annonce.")
+    current, target = transitions[action]
+    with db() as conn:
+        listing = conn.execute("SELECT * FROM sale_listings WHERE id=? FOR UPDATE", (listing_id,)).fetchone()
+        if not listing or listing["status"] != current:
+            raise ValueError("Cette annonce a changé de statut. Actualisez la page.")
+        item_ids = [row[0] for row in conn.execute(
+            "SELECT item_id FROM sale_listing_items WHERE listing_id=? ORDER BY item_id", (listing_id,)
+        )]
+        items = [_lock_item(conn, item_id) for item_id in item_ids]
+        stamp = now_iso()
+        if action == "sell":
+            price, platform, sale_date, ref = _sale_details({**payload, "platform": listing["platform"]})
+            if not isfinite(price):
+                raise ValueError("Le prix de vente est invalide.")
+            if sale_date < listing["listed_date"]:
+                raise ValueError("La vente doit avoir lieu à partir de la date de mise en ligne.")
+            quot, remainder = divmod(round(price * 100), len(items))
+            conn.executemany(
+                """INSERT INTO sales(item_id,sale_price,platform,sale_date,transaction_ref,quantity,
+                   cost_basis,created_at,listing_id) VALUES(?,?,?,?,?,1,?,?,?)""",
+                [(item["id"], (quot + (index < remainder)) / 100, platform, sale_date,
+                  ref, item["purchase_price"], stamp, listing_id) for index, item in enumerate(items)],
+            )
+        elif action == "finalize-sale":
+            conn.execute(
+                "UPDATE sales SET finalized_at=? WHERE listing_id=? AND cancelled_at IS NULL", (stamp, listing_id)
+            )
+            conn.execute("UPDATE items SET status='vendu',updated_at=? WHERE id=ANY(?)", (stamp, item_ids))
+        elif action == "cancel-sale":
+            conn.execute(
+                "UPDATE sales SET cancelled_at=? WHERE listing_id=? AND cancelled_at IS NULL", (stamp, listing_id)
+            )
+        if action in {"sell", "finalize-sale"}:
+            sale = conn.execute(
+                "SELECT SUM(sale_price) price,MIN(sale_date) date FROM sales WHERE listing_id=? AND cancelled_at IS NULL",
+                (listing_id,),
+            ).fetchone()
+            kind = "vente" if action == "finalize-sale" else "vente_en_cours"
+            label = "Vente finalisée" if action == "finalize-sale" else "Vente en cours"
+            conn.execute(
+                "INSERT INTO activity_log(kind,label,item_id,amount,occurred_on,created_at) VALUES(?,?,?,?,?,?)",
+                (kind, f"{label} {listing['platform']} · {listing['title']}", item_ids[0], sale["price"], sale["date"], stamp),
+            )
+        conn.execute("UPDATE sale_listings SET status=? WHERE id=?", (target, listing_id))
+    return {"ok": True}
 
 
 def dashboard(year=None, month=None):
@@ -357,7 +495,11 @@ def dashboard(year=None, month=None):
         stock = conn.execute(
             """SELECT COALESCE(SUM(i.initial_quantity-COALESCE(x.sold,0)),0),
                       COALESCE(SUM(i.purchase_price*(i.initial_quantity-COALESCE(x.sold,0))/i.initial_quantity),0),
-                      COALESCE(SUM(i.list_price*(i.initial_quantity-COALESCE(x.sold,0))),0)
+                      COALESCE(SUM(CASE WHEN EXISTS (
+                          SELECT 1 FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
+                          WHERE li.item_id=i.id AND l.status IN ('active','pending')
+                      ) THEN 0 ELSE i.list_price*(i.initial_quantity-COALESCE(x.sold,0)) END),0)
+                      +(SELECT COALESCE(SUM(list_price),0) FROM sale_listings WHERE status IN ('active','pending'))
                FROM items i
                LEFT JOIN (SELECT item_id,SUM(quantity) sold FROM sales
                           WHERE cancelled_at IS NULL AND finalized_at IS NOT NULL GROUP BY item_id) x ON x.item_id=i.id
@@ -425,9 +567,10 @@ def top_sales(period="all", category="", platform=""):
              s.id sale_id,s.sale_price,s.platform,s.sale_date,s.transaction_ref,s.finalized_at,
              s.quantity sale_quantity,s.cost_basis,ROUND(s.sale_price-s.cost_basis,2) margin,
              CASE WHEN s.cost_basis=0 THEN NULL ELSE ROUND((s.sale_price-s.cost_basis)*100.0/s.cost_basis,1) END margin_rate,
-             (s.sale_date::date-i.listed_date::date) sale_days,
+             (s.sale_date::date-COALESCE(l.listed_date,i.listed_date)::date) sale_days,
              CASE WHEN w.id IS NULL THEN 0 ELSE 1 END watched
              FROM sales s JOIN items i ON i.id=s.item_id JOIN products p ON p.id=i.product_id
+             LEFT JOIN sale_listings l ON l.id=s.listing_id
              LEFT JOIN categories c ON c.id=p.category_id
              LEFT JOIN watchlist w ON w.product_id=p.id AND w.active=1 WHERE """ + " AND ".join(clauses)
     with db() as conn:
@@ -523,11 +666,20 @@ def accounting(start, end, platform="", kind="all"):
                 [start, end, start, end])]
         if kind in {"all", "vente"}:
             sales = [dict(r) for r in conn.execute(
-                f"""SELECT i.id,i.code,s.sale_date date,'vente' kind,i.designation,c.name category,
-                    s.platform,s.sale_price amount,s.sale_price,s.sale_price-s.cost_basis margin,s.transaction_ref,
-                    s.quantity
-                    FROM sales s JOIN items i ON i.id=s.item_id JOIN products p ON p.id=i.product_id
-                    LEFT JOIN categories c ON c.id=p.category_id WHERE {' AND '.join(clauses_sale)}""", args_sale)]
+                f"""WITH entries AS (
+                        SELECT i.id,i.code,s.sale_date date,i.designation,c.name category,s.platform,
+                               s.sale_price,s.sale_price-s.cost_basis margin,s.transaction_ref,s.quantity,s.listing_id
+                        FROM sales s JOIN items i ON i.id=s.item_id JOIN products p ON p.id=i.product_id
+                        LEFT JOIN categories c ON c.id=p.category_id WHERE {' AND '.join(clauses_sale)}
+                    )
+                    SELECT id,code,date,'vente' kind,designation,category,platform,sale_price amount,
+                           sale_price,margin,transaction_ref,quantity FROM entries WHERE listing_id IS NULL
+                    UNION ALL
+                    SELECT MIN(e.id),'ANN-'||l.id,e.date,'vente',l.title,
+                           CASE WHEN SUM(e.quantity)>1 THEN 'Lot' ELSE MAX(e.category) END,
+                           e.platform,SUM(e.sale_price),SUM(e.sale_price),SUM(e.margin),e.transaction_ref,SUM(e.quantity)
+                    FROM entries e JOIN sale_listings l ON l.id=e.listing_id
+                    GROUP BY l.id,l.title,e.date,e.platform,e.transaction_ref""", args_sale)]
     rows = sorted(purchases + sales, key=lambda x: (x["date"], x["id"]))
     return {"rows": rows, "summary": {
         "purchases": round(sum(r["amount"] for r in purchases), 2),

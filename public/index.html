@@ -44,7 +44,8 @@
       <div class="logo"><div class="brand-mark">D</div><div><strong>La boutique</strong><span>à Dadou</span></div></div>
       <nav id="nav">
         <button data-view="dashboard" class="active"><i>⌂</i><span>Vue d’ensemble</span></button>
-        <button data-view="items"><i>◇</i><span>Mes articles</span><b id="nav-stock">0</b></button>
+        <button data-view="items"><i>◇</i><span>Stock unitaire</span><b id="nav-stock">0</b></button>
+        <button data-view="listings"><i>▱</i><span>En vente</span></button>
         <button data-view="top"><i>↗</i><span>Top ventes</span></button>
         <button data-view="watch"><i>◎</i><span>À rechercher</span><b id="nav-watch">0</b></button>
         <button data-view="accounting"><i>▤</i><span>Comptabilité</span></button>
@@ -96,10 +97,18 @@
       </section>
 
       <section id="items-view" class="view">
-        <div class="view-toolbar"><div><p class="eyebrow">INVENTAIRE</p><h2>Mes articles</h2><p class="muted">Retrouvez, suivez et mettez à jour chaque article.</p></div><button class="btn primary" data-add>＋ Ajouter un article</button></div>
-        <div class="filterbar"><div class="inline-search"><span>⌕</span><input id="items-search" placeholder="Désignation, série, observation…"></div><select id="items-status"><option value="">Tous les statuts</option><option value="en_vente">En vente</option><option value="reserve">Réservé</option><option value="vente_en_cours">Vente en cours</option><option value="vente_finalisee">Vente finalisée</option><option value="retire">Retiré</option></select><select id="items-category"><option value="">Toutes les catégories</option></select></div>
+        <div class="view-toolbar"><div><p class="eyebrow">INVENTAIRE</p><h2>Stock unitaire</h2><p class="muted">Une fiche par article ou référence en quantité.</p></div><button class="btn primary" data-add>＋ Ajouter un article</button></div>
+        <div class="filterbar"><div class="inline-search"><span>⌕</span><input id="items-search" placeholder="Désignation, série, observation…"></div><select id="items-status"><option value="">Tous les statuts</option><option value="en_vente">En stock</option><option value="listed">En annonce</option><option value="reserve">Réservé</option><option value="vente_en_cours">Vente en cours</option><option value="vente_finalisee">Vente finalisée</option><option value="retire">Retiré</option></select><select id="items-category"><option value="">Toutes les catégories</option></select></div>
         <div id="items-groups" class="items-groups"></div>
         <div id="items-empty" class="card empty hidden"></div>
+      </section>
+
+      <section id="listings-view" class="view">
+        <div class="view-toolbar">
+          <div><h2>Mes annonces</h2><p class="muted">Retrouve les annonces que tu as publiées, à l’unité ou en lot.</p></div>
+          <button class="btn primary" id="new-listing">＋ Créer une annonce</button>
+        </div>
+        <div id="listings-groups" class="items-groups"></div>
       </section>
 
       <section id="top-view" class="view">

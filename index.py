@@ -104,11 +104,11 @@ def public_file(name):
 def health():
     try:
         with db() as conn:
-            conn.execute("SELECT 1").fetchone()
+            conn.execute("SELECT 1 FROM sale_listings LIMIT 0").fetchone()
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 1})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 2})
 
 
 @app.route("/api/auth/state")
@@ -178,6 +178,8 @@ def api_get(path):
         return jsonify(service.get_categories())
     if path == "items":
         return jsonify(service.list_items(one("search"), one("status"), one("category")))
+    if path == "sale-listings":
+        return jsonify(service.list_sale_listings())
     if path.startswith("items/") and path.endswith("/sales"):
         return jsonify(service.list_item_sales(int(path.split("/")[1])))
     if path.startswith("items/"):
@@ -213,6 +215,8 @@ def api_post(path):
         return jsonify(service.add_category(payload)), 201
     if path == "items":
         return jsonify(service.save_item(payload)), 201
+    if path == "sale-listings":
+        return jsonify(service.create_sale_listing(payload)), 201
     if path == "batches":
         return jsonify(service.create_batch(payload)), 201
     if path == "watchlist":
@@ -220,6 +224,8 @@ def api_post(path):
     if path.startswith("telegram/"):
         raise ValueError("La configuration Telegram reste liée au logiciel local.")
     parts = path.split("/")
+    if len(parts) == 3 and parts[0] == "sale-listings":
+        return jsonify(service.change_sale_listing(int(parts[1]), parts[2], payload))
     if len(parts) >= 2 and parts[0] == "items":
         item_id = int(parts[1])
         if len(parts) == 2:
@@ -238,7 +244,7 @@ def api_post(path):
 
 def database_backup():
     table_names = ["settings", "categories", "products", "purchase_batches", "items",
-                   "sales", "watchlist", "activity_log"]
+                   "sales", "watchlist", "activity_log", "sale_listings", "sale_listing_items"]
     stream = io.BytesIO()
     with db() as conn, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         for table in table_names:

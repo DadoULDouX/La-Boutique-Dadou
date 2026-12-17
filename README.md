@@ -3,3 +3,7 @@
 Application de suivi des achats et reventes : inventaire, gestion des lots et des quantités, suivi des ventes, tableau de bord et exports comptables.
 
 Ce dépôt contient le code source du logiciel. Les données personnelles, sauvegardes et secrets de configuration sont exclus.
+
+## Mise à jour de la base PostgreSQL
+
+Exécuter `sql/001_sale_listings.sql` avec le rôle propriétaire du schéma `dadou` avant de déployer la version qui ajoute les annonces. La migration ajoute les tables, le lien avec les ventes existantes et les accès nécessaires au rôle applicatif `dadou_web`.
