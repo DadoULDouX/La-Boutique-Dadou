@@ -116,15 +116,34 @@ $('#global-search').addEventListener('keydown',async e=>{if(e.key==='Enter'){awa
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#global-search').focus()}if(e.key==='Escape')closeModal()});
 function renderItems(){
   const groups=[
-    {key:'pending',title:'Ventes en cours',copy:'Transactions à confirmer après réception du paiement ou fin de la vente.',items:state.items.filter(i=>displayStatus(i)==='vente_en_cours')},
-    {key:'stock',title:'Articles en stock',copy:'Retrouve aussi les articles déjà associés à une annonce.',items:state.items.filter(i=>['en_vente','listed','reserve','retire'].includes(displayStatus(i)))},
+    {key:'stock',title:'Articles en stock',copy:'Retrouve aussi les articles déjà associés à une annonce.',items:state.items.filter(i=>
+      ['en_vente','listed','reserve','retire'].includes(displayStatus(i))
+      || (displayStatus(i)==='vente_en_cours'&&i.inventory_mode==='quantity'&&Number(i.available_quantity)>0)
+    )},
     {key:'done',title:'Ventes finalisées',copy:'Historique des ventes intégrées à vos résultats.',items:state.items.filter(i=>displayStatus(i)==='vente_finalisee')}
   ];
-  const row=i=>{const st=displayStatus(i),quant=i.inventory_mode==='quantity',canSell=canSellItem(i);return `<tr><td><div class="item-main"><span class="item-icon">${escapeHtml(i.designation.slice(0,1).toUpperCase())}</span><div><strong>${escapeHtml(i.designation)}</strong><small>${i.code}${i.serial_number?' · '+escapeHtml(i.serial_number):''}${quant?` · ${i.available_quantity} disponible(s) sur ${i.initial_quantity}`:''}</small></div></div></td><td>${escapeHtml(i.category_name||'—')}</td><td>${euro(i.purchase_price)}<br><small class="muted">${quant?`${euro(i.unit_cost)} / unité · `:''}${fmtDate(i.purchase_date)}</small></td><td>${Number(i.list_price)>0?euro(i.list_price):'<span class="muted">Variable</span>'}</td><td><span class="status ${st}">${statusLabels[st]}</span></td><td>${st==='vente_finalisee'?`<span class="margin-positive">+${euro(i.margin)}</span><br><small class="muted">${i.platform}${quant?` · ${i.sale_quantity} unité(s)`:''}</small>`:st==='vente_en_cours'?`<span>${euro(i.sale_price)}</span><br><small class="muted">En attente · ${i.platform}${quant?` · ${i.sale_quantity} unité(s)`:''}</small>`:'—'}</td><td><div class="table-actions">${canSell?`<button class="tiny-btn sell" data-sell="${i.id}">Vendre</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button class="tiny-btn sell" data-finalize="${i.id}">Finaliser</button>`:''}<button class="tiny-btn" data-detail="${i.id}">Voir</button></div></td></tr>`};
-  const table=g=>`<section class="inventory-group ${g.key}"><div class="inventory-group-head"><div><h3>${g.title}</h3><p>${g.copy}</p></div><span>${g.items.length}</span></div><div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Article</th><th>Catégorie</th><th>Achat</th><th>Prix affiché</th><th>Statut</th><th>Résultat</th><th></th></tr></thead><tbody>${g.items.length?g.items.map(row).join(''):`<tr><td colspan="7" class="group-empty">Aucun élément dans cette section.</td></tr>`}</tbody></table></div></div></section>`;
-  $('#items-groups').innerHTML=groups.map(table).join('');
-  $('#items-empty').classList.toggle('hidden',state.items.length>0);$('#items-empty').innerHTML='<strong>Aucun article trouvé</strong><p>Ajoutez votre premier article ou modifiez les filtres.</p>';
-  $$('[data-detail]').forEach(b=>b.onclick=()=>showItem(Number(b.dataset.detail)));$$('[data-sell]').forEach(b=>b.onclick=()=>showSell(Number(b.dataset.sell)));$$('[data-finalize]').forEach(b=>b.onclick=()=>finalizeSale(Number(b.dataset.finalize)));
+  const root=$('#items-groups');
+  root.innerHTML=groups.map(group=>`<section class="inventory-group ${group.key}">
+    <div class="inventory-group-head"><div><h3>${group.title}</h3><p>${group.copy}</p></div><span>${group.items.length}</span></div>
+    ${renderInventoryTable(group.items,group.key==='stock')}
+  </section>`).join('');
+  $('#items-empty').classList.toggle('hidden',groups.some(group=>group.items.length>0));
+  $('#items-empty').innerHTML='<strong>Aucun article trouvé</strong><p>Ajoutez votre premier article ou modifiez les filtres.</p>';
+  bindInventoryActions(root);
+}
+
+function renderInventoryTable(items,stock=false){
+  const row=i=>{const status=displayStatus(i),st=stock&&status==='vente_en_cours'?'en_vente':status,quant=i.inventory_mode==='quantity',canSell=canSellItem(i);return `<tr><td><div class="item-main"><span class="item-icon">${escapeHtml(i.designation.slice(0,1).toUpperCase())}</span><div><strong>${escapeHtml(i.designation)}</strong><small>${i.code}${i.serial_number?' · '+escapeHtml(i.serial_number):''}${quant?` · ${i.available_quantity} disponible(s) sur ${i.initial_quantity}`:''}</small></div></div></td><td>${escapeHtml(i.category_name||'—')}</td><td>${euro(i.purchase_price)}<br><small class="muted">${quant?`${euro(i.unit_cost)} / unité · `:''}${fmtDate(i.purchase_date)}</small></td><td>${Number(i.list_price)>0?euro(i.list_price):'<span class="muted">Variable</span>'}</td><td><span class="status ${st}">${statusLabels[st]}</span></td><td>${st==='vente_finalisee'?`<span class="margin-positive">+${euro(i.margin)}</span><br><small class="muted">${i.platform}${quant?` · ${i.sale_quantity} unité(s)`:''}</small>`:'—'}</td><td><div class="table-actions">${canSell?`<button class="tiny-btn sell" data-sell="${i.id}">Vendre</button>`:''}<button class="tiny-btn" data-detail="${i.id}">Voir</button></div></td></tr>`};
+  return `<div class="card table-card"><div class="table-scroll"><table>
+    <thead><tr><th>Article</th><th>Catégorie</th><th>Achat</th><th>Prix affiché</th><th>Statut</th><th>Résultat</th><th></th></tr></thead>
+    <tbody>${items.length?items.map(row).join(''):'<tr><td colspan="7" class="group-empty">Aucun élément dans cette section.</td></tr>'}</tbody>
+  </table></div></div>`;
+}
+
+function bindInventoryActions(root){
+  $$('[data-detail]',root).forEach(button=>button.onclick=()=>showItem(Number(button.dataset.detail)));
+  $$('[data-sell]',root).forEach(button=>button.onclick=()=>showSell(Number(button.dataset.sell)));
+  $$('[data-finalize]',root).forEach(button=>button.onclick=()=>finalizeSale(Number(button.dataset.finalize),button));
 }
 $$('[data-add],#quick-add').forEach(b=>b.onclick=showAddChoice);
 function categoryOptions(selected=''){return state.categories.map(c=>`<option value="${c.id}" ${String(c.id)===String(selected)?'selected':''}>${escapeHtml(c.name)}</option>`).join('')}
@@ -170,32 +189,72 @@ async function showItem(id){
   if($('#open-item-listing'))$('#open-item-listing').onclick=async()=>{closeModal();await navigate('listings');showListing(i.listing_id)};
 }
 function showSell(id,i=state.items.find(x=>x.id===id)){const quant=i?.inventory_mode==='quantity';openModal(`<p class="eyebrow accent">VENTE EN COURS</p><h2>${escapeHtml(i?.designation||'Article')}</h2><p class="muted">Cette vente ne sera comptabilisée qu’après sa finalisation.${quant?` Stock actuellement disponible : ${i.available_quantity} unité(s).`:''}</p><form id="sell-form" class="form-grid">${quant?`<label>Quantité vendue *<input name="quantity" type="number" min="1" max="${i.available_quantity}" step="1" value="1" required></label>`:'<input type="hidden" name="quantity" value="1">'}<label>${quant?'Prix total de cette vente':'Prix réellement vendu'} *<input name="sale_price" type="number" min="0" step="0.01" value="${i?.list_price||''}" required></label><label>Plateforme *<select name="platform" required><option value="">Sélectionner…</option><option>Vinted</option><option>Leboncoin</option><option>eBay</option><option>Autre</option></select></label><label>Date de vente *<input name="sale_date" type="date" value="${today()}" required></label><label>Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label><div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary">Confirmer la vente en cours</button></div></form>`);$('#sell-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/items/${id}/sell`,{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});closeModal();toast('La vente est maintenant en cours.');await Promise.all([loadItems(),loadDashboard()])}catch(err){toast(err.message,true)}}}
-async function finalizeSale(id){try{await api(`/api/items/${id}/finalize-sale`,{method:'POST',body:'{}'});closeModal();toast('Vente finalisée et intégrée aux résultats.');await Promise.all([loadItems(),loadDashboard()])}catch(err){toast(err.message,true)}}
+async function finalizeSale(id,button){
+  await updateIndividualSale(id,'finalize-sale','Vente finalisée et intégrée aux résultats.',button);
+}
 async function setStatus(id,status){try{await api(`/api/items/${id}/status`,{method:'POST',body:JSON.stringify({status})});closeModal();await loadItems();toast('Statut mis à jour.')}catch(err){toast(err.message,true)}}
-async function cancelSale(id){if(!confirm('Annuler cette vente et remettre l’article en vente ?'))return;try{await api(`/api/items/${id}/cancel-sale`,{method:'POST',body:'{}'});closeModal();await Promise.all([loadItems(),loadDashboard()]);toast('Vente annulée.')}catch(err){toast(err.message,true)}}
-async function archiveItem(id){if(!confirm('Archiver cet article ? Il ne figurera plus dans vos résultats.'))return;try{await api(`/api/items/${id}`,{method:'DELETE'});closeModal();await Promise.all([loadItems(),loadDashboard()]);toast('Article archivé.')}catch(err){toast(err.message,true)}}
+async function cancelSale(id){
+  if(!confirm('Annuler cette vente et remettre l’article en vente ?'))return;
+  await updateIndividualSale(id,'cancel-sale','Vente annulée.');
+}
+async function updateIndividualSale(id,action,message,button){
+  if(button)button.disabled=true;
+  try{
+    await api(`/api/items/${id}/${action}`,{method:'POST',body:'{}'});
+    closeModal();
+    toast(message);
+    await refreshInventoryViews();
+  }catch(err){
+    toast(err.message,true);
+  }finally{
+    if(button)button.disabled=false;
+  }
+}
+async function refreshInventoryViews(){
+  const views=[loadItems(),loadDashboard()];
+  if(state.view==='listings')views.push(loadListings());
+  await Promise.all(views);
+}
+async function archiveItem(id){if(!confirm('Archiver cet article ? Il ne figurera plus dans vos résultats.'))return;try{await api(`/api/items/${id}`,{method:'DELETE'});closeModal();await refreshInventoryViews();toast('Article archivé.')}catch(err){toast(err.message,true)}}
 
 async function loadListings(){
+  const root=$('#listings-groups');
   try{
-    state.listings=await api('/api/sale-listings');
+    const [listings,pendingItems]=await Promise.all([
+      api('/api/sale-listings'),
+      api('/api/items?status=vente_en_cours')
+    ]);
+    state.listings=listings;
+    const directSales=pendingItems.filter(item=>!item.listing_id);
     const groups=[
-      ['active','Annonces en ligne','Aucune annonce en ligne.'],
       ['pending','Ventes en cours','Aucune vente en cours.'],
+      ['active','Annonces en ligne','Aucune annonce en ligne.'],
       ['sold','Ventes finalisées','Aucune annonce vendue.']
     ];
-    $('#listings-groups').innerHTML=groups.map(([status,title,empty])=>{
-      const listings=state.listings.filter(listing=>listing.status===status);
-      return `<section class="inventory-group">
-        <div class="inventory-group-head"><h3>${title}</h3><span>${listings.length}</span></div>
-        <div class="card listing-list">${listings.length?listings.map(listing=>`
+    root.innerHTML=groups.map(([status,title,empty])=>{
+      const entries=listings.filter(listing=>listing.status===status);
+      const individual=status==='pending'?directSales:[];
+      const count=entries.length+individual.length;
+      return `<section class="inventory-group ${status}">
+        <div class="inventory-group-head"><h3>${title}</h3><span>${count}</span></div>
+        ${count?`<div class="card listing-list">${entries.map(listing=>`
           <div class="listing-row">
             <div><strong>${escapeHtml(listing.title)}</strong><small>${listing.items.length===1?'1 article':`Lot de ${listing.items.length} articles`}${listing.sale_platform?' · '+escapeHtml(listing.sale_platform):''} · ${fmtDate(listing.listed_date)}</small></div>
             <b>${euro(listing.sale_price??listing.list_price)}</b>
             <button type="button" class="tiny-btn" data-listing="${listing.id}">Voir</button>
-          </div>`).join(''):`<p class="group-empty">${empty}</p>`}</div>
+          </div>`).join('')}${individual.map(item=>`
+          <div class="listing-row pending-sale-row">
+            <div><strong>${escapeHtml(item.designation)}</strong><small>${escapeHtml(item.code)} · ${escapeHtml(item.platform)}${item.inventory_mode==='quantity'?` · ${item.sale_quantity} unité(s)`:''}</small></div>
+            <b>${euro(item.sale_price)}</b>
+            <span class="table-actions">
+              <button type="button" class="tiny-btn sell" data-finalize="${item.id}">Finaliser</button>
+              <button type="button" class="tiny-btn" data-detail="${item.id}">Voir</button>
+            </span>
+          </div>`).join('')}</div>`:`<div class="card listing-list"><p class="group-empty">${empty}</p></div>`}
         </section>`;
     }).join('');
     $$('[data-listing]').forEach(button=>button.onclick=()=>showListing(Number(button.dataset.listing)));
+    bindInventoryActions(root);
   }catch(err){
     state.listings=[];
     $('#listings-groups').textContent=err.message;
