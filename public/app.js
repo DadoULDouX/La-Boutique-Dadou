@@ -296,7 +296,10 @@ async function loadListings(){
           <div class="listing-row">
             <div><strong>${escapeHtml(listing.title)}</strong><small>${listing.items.length===1?'1 article':`Lot de ${listing.items.length} articles`}${listing.sale_platform?' · '+escapeHtml(listing.sale_platform):''} · ${fmtDate(listing.listed_date)}</small></div>
             <b>${euro(listing.sale_price??listing.list_price)}</b>
-            <button type="button" class="tiny-btn" data-listing="${listing.id}">Voir</button>
+            <span class="table-actions">
+              ${status==='active'?`<button type="button" class="tiny-btn sell" data-sell-listing="${listing.id}">Vendre</button>`:''}
+              <button type="button" class="tiny-btn" data-listing="${listing.id}">Voir</button>
+            </span>
           </div>`).join('')}${individual.map(item=>`
           <div class="listing-row pending-sale-row">
             <div><strong>${escapeHtml(item.designation)}</strong><small>${escapeHtml(item.code)} · ${escapeHtml(item.platform)}${item.inventory_mode==='quantity'?` · ${item.sale_quantity} unité(s)`:''}</small></div>
@@ -317,6 +320,10 @@ async function loadListings(){
         </section>`;
     }).join('');
     $$('[data-listing]').forEach(button=>button.onclick=()=>showListing(Number(button.dataset.listing)));
+    $$('[data-sell-listing]',root).forEach(button=>button.onclick=()=>{
+      const listing=state.listings.find(entry=>entry.id===Number(button.dataset.sellListing));
+      if(listing?.status==='active')showListingSale(listing);
+    });
     $$('[data-sale-group]',root).forEach(button=>button.onclick=()=>showSaleGroup(Number(button.dataset.saleGroup)));
     bindInventoryActions(root);
     const publishedById=new Map(publishedItems.map(item=>[String(item.id),item]));
