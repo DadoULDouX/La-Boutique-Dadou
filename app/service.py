@@ -373,7 +373,7 @@ def list_sale_listings():
         return [dict(row) for row in conn.execute(
             """SELECT l.*,json_agg(json_build_object('id',i.id,'code',i.code,'designation',i.designation)
                    ORDER BY i.designation,i.id) AS items,
-                   SUM(s.sale_price) AS sale_price
+                   SUM(s.sale_price) AS sale_price, MAX(s.platform) AS sale_platform
                FROM sale_listings l JOIN sale_listing_items li ON li.listing_id=l.id
                JOIN items i ON i.id=li.item_id
                LEFT JOIN sales s ON s.item_id=i.id AND s.listing_id=l.id AND s.cancelled_at IS NULL
@@ -391,12 +391,9 @@ def create_sale_listing(payload):
             or len(set(item_ids)) != len(item_ids)):
         raise ValueError("Sélectionnez un ou plusieurs articles distincts du stock.")
     price = money(payload.get("list_price"), "prix affiché")
-    platform = str(payload.get("platform") or "")
     listed_date = safe_date(payload.get("listed_date"), "mise en ligne")
     if not isfinite(price):
         raise ValueError("Le prix affiché est invalide.")
-    if platform not in {"Vinted", "Leboncoin", "eBay", "Autre"}:
-        raise ValueError("Veuillez sélectionner une plateforme.")
     with db() as conn:
         for item_id in sorted(item_ids):
             item = _lock_item(conn, item_id)
@@ -405,8 +402,8 @@ def create_sale_listing(payload):
             if item["inventory_mode"] != "single" or item["status"] != "en_vente" or sold:
                 raise ValueError(f"« {item['designation']} » n’est plus disponible pour cette annonce.")
         listing_id = conn.execute(
-            "INSERT INTO sale_listings(title,list_price,platform,listed_date) VALUES(?,?,?,?) RETURNING id",
-            (title, price, platform, listed_date),
+            "INSERT INTO sale_listings(title,list_price,listed_date) VALUES(?,?,?) RETURNING id",
+            (title, price, listed_date),
         ).fetchone()[0]
         conn.executemany(
             "INSERT INTO sale_listing_items(listing_id,item_id) VALUES(?,?)",
@@ -431,7 +428,7 @@ def change_sale_listing(listing_id, action, payload):
         items = [_lock_item(conn, item_id) for item_id in item_ids]
         stamp = now_iso()
         if action == "sell":
-            price, platform, sale_date, ref = _sale_details({**payload, "platform": listing["platform"]})
+            price, platform, sale_date, ref = _sale_details(payload)
             if not isfinite(price):
                 raise ValueError("Le prix de vente est invalide.")
             if sale_date < listing["listed_date"]:
@@ -454,14 +451,15 @@ def change_sale_listing(listing_id, action, payload):
             )
         if action in {"sell", "finalize-sale"}:
             sale = conn.execute(
-                "SELECT SUM(sale_price) price,MIN(sale_date) date FROM sales WHERE listing_id=? AND cancelled_at IS NULL",
+                """SELECT SUM(sale_price) price,MIN(sale_date) date,MIN(platform) platform FROM sales
+                   WHERE listing_id=? AND cancelled_at IS NULL""",
                 (listing_id,),
             ).fetchone()
             kind = "vente" if action == "finalize-sale" else "vente_en_cours"
             label = "Vente finalisée" if action == "finalize-sale" else "Vente en cours"
             conn.execute(
                 "INSERT INTO activity_log(kind,label,item_id,amount,occurred_on,created_at) VALUES(?,?,?,?,?,?)",
-                (kind, f"{label} {listing['platform']} · {listing['title']}", item_ids[0], sale["price"], sale["date"], stamp),
+                (kind, f"{label} {sale['platform']} · {listing['title']}", item_ids[0], sale["price"], sale["date"], stamp),
             )
         conn.execute("UPDATE sale_listings SET status=? WHERE id=?", (target, listing_id))
     return {"ok": True}

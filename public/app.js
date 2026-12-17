@@ -189,7 +189,7 @@ async function loadListings(){
         <div class="inventory-group-head"><h3>${title}</h3><span>${listings.length}</span></div>
         <div class="card listing-list">${listings.length?listings.map(listing=>`
           <div class="listing-row">
-            <div><strong>${escapeHtml(listing.title)}</strong><small>${listing.items.length===1?'1 article':`Lot de ${listing.items.length} articles`} · ${escapeHtml(listing.platform)} · ${fmtDate(listing.listed_date)}</small></div>
+            <div><strong>${escapeHtml(listing.title)}</strong><small>${listing.items.length===1?'1 article':`Lot de ${listing.items.length} articles`}${listing.sale_platform?' · '+escapeHtml(listing.sale_platform):''} · ${fmtDate(listing.listed_date)}</small></div>
             <b>${euro(listing.sale_price??listing.list_price)}</b>
             <button type="button" class="tiny-btn" data-listing="${listing.id}">Voir</button>
           </div>`).join(''):`<p class="group-empty">${empty}</p>`}</div>
@@ -210,9 +210,8 @@ $('#new-listing').onclick=async()=>{
     if(state.view!=='listings')return;
     openModal(`<h2>Créer une annonce</h2>
       <form id="listing-form" class="form-grid">
-        <label class="span-2">Titre de l’annonce<input name="title" placeholder="Ex. Lot de 3 CD" required></label>
+        <label class="span-2">Titre de l’annonce<input name="title" placeholder="Rempli quand tu sélectionnes des articles"></label>
         <label>Prix total affiché<input name="list_price" type="number" min="0" step="0.01" required></label>
-        <label>Plateforme<select name="platform" required><option value="">Sélectionner…</option>${Object.keys(platformColors).map(p=>`<option>${p}</option>`).join('')}</select></label>
         <label>Date de mise en ligne<input name="listed_date" type="date" value="${today()}" required></label>
         <fieldset class="span-2 listing-picker">
           <legend>Articles du stock</legend>
@@ -229,12 +228,20 @@ $('#new-listing').onclick=async()=>{
       </form>`);
     const form=$('#listing-form');
     const submit=$('button[type="submit"]',form);
+    const title=$('input[name="title"]',form);
+    let previousTitle='';
+    const itemsById=new Map(items.map(item=>[String(item.id),item]));
+    const selection=()=>$$('input[name="item_ids"]:checked',form).map(input=>itemsById.get(input.value));
     const updateSelection=()=>{
-      const count=$$('input[name="item_ids"]:checked',form).length;
+      const selected=selection();
+      const count=selected.length;
+      const generatedTitle=listingTitle(selected);
+      if(!title.value.trim()||title.value===previousTitle)title.value=generatedTitle;
+      previousTitle=generatedTitle;
       $('#listing-selection').textContent=items.length?`${count} article(s) sélectionné(s)`:'Aucun article unitaire disponible dans le stock.';
       submit.disabled=count===0;
     };
-    form.onchange=updateSelection;
+    form.onchange=e=>{if(e.target.name==='item_ids')updateSelection()};
     updateSelection();
     $('#listing-search').oninput=e=>{
       const query=searchText(e.target.value.trim());
@@ -250,12 +257,24 @@ $('#new-listing').onclick=async()=>{
       e.preventDefault();
       const data=new FormData(form);
       const payload={...Object.fromEntries(data),item_ids:data.getAll('item_ids').map(Number)};
+      payload.title=title.value.trim()||listingTitle(selection());
       submit.disabled=true;
       const saved=await saveListing('/api/sale-listings',payload,'Annonce enregistrée.');
       if(!saved&&form.isConnected)updateSelection();
     };
   }catch(err){toast(err.message,true)}
 };
+
+function listingTitle(items){
+  if(items.length===0)return '';
+  if(items.length===1)return items[0].designation;
+  const designations=items.map(item=>item.designation.split(/\s+[–—-]\s+/));
+  const prefix=designations[0][0];
+  const samePrefix=designations.every(parts=>parts.length>1&&searchText(parts[0])===searchText(prefix));
+  const names=samePrefix?designations.map(parts=>parts.slice(1).join(' – ')):items.map(item=>item.designation);
+  const category=items.every(item=>searchText((item.category_name||'').trim())==='cd')?'CD':'articles';
+  return `Lot de ${items.length} ${category} – ${samePrefix?prefix+' – ':''}${names.join(' & ')}`;
+}
 
 function searchText(value){
   return value.toLocaleLowerCase('fr').normalize('NFD').replace(/\p{Diacritic}/gu,'');
@@ -266,7 +285,7 @@ function showListing(id){
   if(!listing)return;
   const active=listing.status==='active', pending=listing.status==='pending';
   openModal(`<h2>${escapeHtml(listing.title)}</h2>
-    <p class="muted">${escapeHtml(listing.platform)} · Mise en ligne le ${fmtDate(listing.listed_date)}</p>
+    <p class="muted">${listing.sale_platform?escapeHtml(listing.sale_platform)+' · ':''}Mise en ligne le ${fmtDate(listing.listed_date)}</p>
     <div class="detail-grid">
       <div class="detail"><small>Prix affiché</small><strong>${euro(listing.list_price)}</strong></div>
       ${listing.sale_price==null?'':`<div class="detail"><small>Prix de vente</small><strong>${euro(listing.sale_price)}</strong></div>`}
@@ -299,10 +318,11 @@ function showListing(id){
 }
 
 function showListingSale(listing){
-  openModal(`<h2>Enregistrer la vente</h2><p class="muted">${escapeHtml(listing.title)} · ${escapeHtml(listing.platform)}</p>
+  openModal(`<h2>Enregistrer la vente</h2><p class="muted">${escapeHtml(listing.title)}</p>
     <form id="listing-sale-form" class="form-grid">
       <label>Prix total vendu<input name="sale_price" type="number" min="0" step="0.01" value="${listing.list_price}" required></label>
       <label>Date de vente<input name="sale_date" type="date" value="${today()}" min="${escapeHtml(listing.listed_date)}" required></label>
+      <label class="span-2">Plateforme<select name="platform" required><option value="">Sélectionner…</option>${Object.keys(platformColors).map(p=>`<option ${p===listing.platform?'selected':''}>${p}</option>`).join('')}</select></label>
       <label class="span-2">Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label>
       <div class="form-actions"><button type="button" class="btn secondary" id="back-to-listing">Retour</button><button type="submit" class="btn primary">Confirmer la vente en cours</button></div>
     </form>`);

@@ -7,3 +7,5 @@ Ce dépôt contient le code source du logiciel. Les données personnelles, sauve
 ## Mise à jour de la base PostgreSQL
 
 Exécuter `sql/001_sale_listings.sql` avec le rôle propriétaire du schéma `dadou` avant de déployer la version qui ajoute les annonces. La migration ajoute les tables, le lien avec les ventes existantes et les accès nécessaires au rôle applicatif `dadou_web`.
+
+Exécuter ensuite `sql/002_optional_listing_platform.sql` pour permettre la saisie de la plateforme au moment de la vente.
