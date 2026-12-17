@@ -233,13 +233,24 @@ async function loadListings(){
       ['sold','Ventes finalisées','Aucune annonce vendue.']
     ];
     root.innerHTML=groups.map(([status,title,empty])=>{
-      const entries=listings.filter(listing=>listing.status===status);
+      const entries=listings.filter(listing=>listing.status===status&&!listing.sale_group_id);
+      const grouped=new Map();
+      listings.filter(listing=>listing.status===status&&listing.sale_group_id).forEach(listing=>{
+        const members=grouped.get(listing.sale_group_id)||[];
+        members.push(listing);
+        grouped.set(listing.sale_group_id,members);
+      });
       const individual=status==='pending'?directSales:[];
       const published=status==='active'?publishedItems:[];
-      const count=entries.length+individual.length+published.length;
+      const count=entries.length+grouped.size+individual.length+published.length;
       return `<section class="inventory-group ${status}">
         <div class="inventory-group-head"><h3>${title}</h3><span>${count}</span></div>
-        ${count?`<div class="card listing-list">${entries.map(listing=>`
+        ${count?`<div class="card listing-list">${[...grouped].map(([id,members])=>`
+          <div class="listing-row">
+            <div><strong>Vente groupée · ${members.length} annonces</strong><small>${escapeHtml(members[0].sale_group_title)} · ${escapeHtml(members[0].sale_platform)}</small></div>
+            <b>${euro(groupSaleTotal(members))}</b>
+            <button type="button" class="tiny-btn" data-sale-group="${id}">Voir</button>
+          </div>`).join('')}${entries.map(listing=>`
           <div class="listing-row">
             <div><strong>${escapeHtml(listing.title)}</strong><small>${listing.items.length===1?'1 article':`Lot de ${listing.items.length} articles`}${listing.sale_platform?' · '+escapeHtml(listing.sale_platform):''} · ${fmtDate(listing.listed_date)}</small></div>
             <b>${euro(listing.sale_price??listing.list_price)}</b>
@@ -264,6 +275,7 @@ async function loadListings(){
         </section>`;
     }).join('');
     $$('[data-listing]').forEach(button=>button.onclick=()=>showListing(Number(button.dataset.listing)));
+    $$('[data-sale-group]',root).forEach(button=>button.onclick=()=>showSaleGroup(Number(button.dataset.saleGroup)));
     bindInventoryActions(root);
     const publishedById=new Map(publishedItems.map(item=>[String(item.id),item]));
     $$('[data-published-sell]',root).forEach(button=>button.onclick=()=>{
@@ -294,28 +306,35 @@ function showPublishedItem(item){
   };
 }
 
-$('#simulate-offer').onclick=async()=>{
+$('#simulate-offer').onclick=()=>showOfferForm();
+$('#group-sale').onclick=()=>showOfferForm(true);
+
+async function showOfferForm(recording=false){
   try{
     const [listings,publishedItems]=await Promise.all([
       api('/api/sale-listings'),
-      api('/api/items?status=legacy_published')
+      recording?[]:api('/api/items?status=legacy_published')
     ]);
     if(state.view!=='listings')return;
     const offers=[
       ...listings.filter(listing=>listing.status==='active').map(listing=>({
-        title:listing.title, count:listing.items.length, cost:listing.purchase_cost,
+        listing, title:listing.title, count:listing.items.length, cost:listing.purchase_cost,
         references:listing.items.map(item=>item.code+' '+item.designation).join(' ')
       })),
       ...publishedItems.filter(item=>item.inventory_mode==='single').map(item=>({
         title:item.designation, count:1, cost:item.purchase_price, references:item.code
       }))
     ].sort((a,b)=>a.title.localeCompare(b.title,'fr'));
+    if(recording&&offers.length<2){
+      toast('Il faut au moins deux annonces en ligne pour enregistrer une vente groupée.');
+      return;
+    }
     if(!offers.length){
       toast('Aucune annonce d’articles unitaires à sélectionner.');
       return;
     }
 
-    openModal(`<h2>Simuler une offre</h2>
+    openModal(`<h2>${recording?'Enregistrer une vente groupée':'Simuler une offre'}</h2>
       <form class="form-grid" id="offer-form">
         <fieldset class="span-2 listing-picker">
           <legend>Annonces concernées</legend>
@@ -327,7 +346,7 @@ $('#simulate-offer').onclick=async()=>{
               <span><strong>${escapeHtml(offer.title)}</strong><small>${offer.count} ${offer.count===1?'article':'articles'} · Achat ${euro(offer.cost)}</small></span>
             </label>`).join('')}</div>
         </fieldset>
-        <label class="span-2">Montant total proposé<input name="price" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0,00 €"></label>
+        <label class="span-2">${recording?'Montant total accepté':'Montant total proposé'}<input name="price" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0,00 €"></label>
         <div class="span-2" aria-live="polite">
           <p id="offer-selection" class="muted"></p>
           <div class="detail-grid offer-results">
@@ -337,16 +356,21 @@ $('#simulate-offer').onclick=async()=>{
           </div>
           <p class="muted">Estimation hors frais et livraison.</p>
         </div>
-        <div class="form-actions"><button type="button" class="btn secondary" data-close>Fermer</button></div>
+        <div class="form-actions">
+          <button type="button" class="btn secondary" data-close>Fermer</button>
+          <button type="submit" class="btn primary hidden">Continuer vers la vente</button>
+        </div>
       </form>`);
 
     const form=$('#offer-form');
     const options=$$('.listing-option',form);
     const price=form.elements.price;
+    const submit=$('button[type="submit"]',form);
     const rateFormat=new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1});
+    const selection=()=>$$('input[name="offers"]:checked',form).map(input=>offers[Number(input.value)]);
 
     const update=()=>{
-      const selected=$$('input[name="offers"]:checked',form).map(input=>offers[Number(input.value)]);
+      const selected=selection();
       const units=selected.reduce((sum,offer)=>sum+offer.count,0);
       $('#offer-selection').textContent=selected.length?
         `${selected.length} ${selected.length===1?'annonce':'annonces'} · ${units} ${units===1?'article':'articles'}`:
@@ -360,6 +384,9 @@ $('#simulate-offer').onclick=async()=>{
       marginOutput.classList.toggle('margin-positive',margin!==null&&margin>0);
       marginOutput.classList.toggle('offer-margin-loss',margin!==null&&margin<0);
       $('#offer-rate').textContent=margin!==null&&cost>0?rateFormat.format(margin/cost):'—';
+      const canGroup=selected.length>=2&&selected.every(offer=>offer.listing);
+      submit.classList.toggle('hidden',!recording&&!canGroup);
+      submit.disabled=!canGroup||margin===null;
     };
 
     const filter=()=>{
@@ -376,10 +403,13 @@ $('#simulate-offer').onclick=async()=>{
 
     form.elements.search.oninput=filter;
     form.oninput=update;
-    form.onsubmit=e=>e.preventDefault();
+    form.onsubmit=e=>{
+      e.preventDefault();
+      if(!submit.disabled)showGroupedSaleForm(selection().map(offer=>offer.listing),price.value);
+    };
     update();
   }catch(err){toast(err.message,true)}
-};
+}
 
 $('#new-listing').onclick=async()=>{
   try{
@@ -462,6 +492,7 @@ function searchText(value){
 function showListing(id){
   const listing=state.listings.find(entry=>entry.id===id);
   if(!listing)return;
+  if(listing.sale_group_id)return showSaleGroup(listing.sale_group_id);
   const active=listing.status==='active', pending=listing.status==='pending';
   openModal(`<h2>${escapeHtml(listing.title)}</h2>
     <p class="muted">${listing.sale_platform?escapeHtml(listing.sale_platform)+' · ':''}Mise en ligne le ${fmtDate(listing.listed_date)}</p>
@@ -496,13 +527,61 @@ function showListing(id){
   });
 }
 
+function groupSaleTotal(members){
+  return members.reduce((cents,listing)=>cents+Math.round(listing.sale_price*100),0)/100;
+}
+
+function showSaleGroup(id){
+  const members=state.listings.filter(listing=>listing.sale_group_id===id);
+  if(!members.length)return;
+  const pending=members[0].status==='pending';
+  openModal(`<h2>Vente groupée</h2>
+    <p class="muted">${members.length} annonces · ${escapeHtml(members[0].sale_platform)}</p>
+    <div class="detail-grid"><div class="detail"><small>Prix total vendu</small><strong>${euro(groupSaleTotal(members))}</strong></div></div>
+    <ul class="listing-contents">${members.map(listing=>`<li><span><strong>${escapeHtml(listing.title)}</strong><small>${listing.items.length} article(s)</small></span></li>`).join('')}</ul>
+    ${pending?`<div class="modal-action-row">
+      <button type="button" class="btn primary" data-group-action="finalize-sale">Finaliser la vente groupée</button>
+      <button type="button" class="btn secondary" data-group-action="cancel-sale">Annuler la vente groupée</button>
+    </div>`:''}`);
+  $$('[data-group-action]').forEach(button=>button.onclick=async()=>{
+    const action=button.dataset.groupAction;
+    const finalizing=action==='finalize-sale';
+    const question=finalizing?'Finaliser la commande et l’intégrer aux résultats ?':'Annuler la vente et réactiver toutes ses annonces ?';
+    if(!confirm(question))return;
+    button.disabled=true;
+    await saveListing(`/api/sale-groups/${id}/${action}`,{},finalizing?'Vente groupée finalisée.':'Vente groupée annulée.');
+    button.disabled=false;
+  });
+}
+
+function listingSaleFields(price,minimumDate,platform=''){
+  return `<label>Prix total vendu<input name="sale_price" type="number" min="0" step="0.01" value="${escapeHtml(price)}" required></label>
+    <label>Date de vente<input name="sale_date" type="date" value="${today()}" min="${escapeHtml(minimumDate)}" required></label>
+    <label class="span-2">Plateforme<select name="platform" required><option value="">Sélectionner…</option>${Object.keys(platformColors).map(p=>`<option ${p===platform?'selected':''}>${p}</option>`).join('')}</select></label>
+    <label class="span-2">Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label>`;
+}
+
+function showGroupedSaleForm(listings,price){
+  const earliestDate=listings.map(listing=>listing.listed_date).sort().at(-1);
+  openModal(`<h2>Confirmer la vente groupée</h2><p class="muted">${listings.length} annonces dans cette commande.</p>
+    <form id="group-sale-form" class="form-grid">
+      ${listingSaleFields(price,earliestDate)}
+      <div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button type="submit" class="btn primary">Enregistrer la vente groupée</button></div>
+    </form>`);
+  $('#group-sale-form').onsubmit=async e=>{
+    e.preventDefault();
+    const button=$('button[type="submit"]',e.target);
+    const payload={...Object.fromEntries(new FormData(e.target)),listing_ids:listings.map(listing=>listing.id)};
+    button.disabled=true;
+    await saveListing('/api/sale-groups',payload,'Vente groupée enregistrée.');
+    button.disabled=false;
+  };
+}
+
 function showListingSale(listing){
   openModal(`<h2>Enregistrer la vente</h2><p class="muted">${escapeHtml(listing.title)}</p>
     <form id="listing-sale-form" class="form-grid">
-      <label>Prix total vendu<input name="sale_price" type="number" min="0" step="0.01" value="${listing.list_price}" required></label>
-      <label>Date de vente<input name="sale_date" type="date" value="${today()}" min="${escapeHtml(listing.listed_date)}" required></label>
-      <label class="span-2">Plateforme<select name="platform" required><option value="">Sélectionner…</option>${Object.keys(platformColors).map(p=>`<option ${p===listing.platform?'selected':''}>${p}</option>`).join('')}</select></label>
-      <label class="span-2">Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label>
+      ${listingSaleFields(listing.list_price,listing.listed_date,listing.platform)}
       <div class="form-actions"><button type="button" class="btn secondary" id="back-to-listing">Retour</button><button type="submit" class="btn primary">Confirmer la vente en cours</button></div>
     </form>`);
   $('#back-to-listing').onclick=()=>showListing(listing.id);

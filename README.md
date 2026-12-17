@@ -11,3 +11,5 @@ Exécuter `sql/001_sale_listings.sql` avec le rôle propriétaire du schéma `da
 Exécuter ensuite `sql/002_optional_listing_platform.sql` pour permettre la saisie de la plateforme au moment de la vente.
 
 La migration `sql/003_import_legacy_publications.sql` reprend les annonces publiées avant le 17 décembre 2026 à partir des articles encore disponibles.
+
+La migration `sql/004_sale_groups.sql` permet d’enregistrer plusieurs annonces dans une même transaction.

@@ -106,10 +106,11 @@ def health():
         with db() as conn:
             conn.execute("SELECT 1 FROM sale_listings LIMIT 0")
             conn.execute("SELECT legacy_published FROM items LIMIT 0")
+            conn.execute("SELECT 1 FROM sale_groups LIMIT 0")
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 6})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 7})
 
 
 @app.route("/api/auth/state")
@@ -218,6 +219,8 @@ def api_post(path):
         return jsonify(service.save_item(payload)), 201
     if path == "sale-listings":
         return jsonify(service.create_sale_listing(payload)), 201
+    if path == "sale-groups":
+        return jsonify(service.create_sale_group(payload)), 201
     if path == "batches":
         return jsonify(service.create_batch(payload)), 201
     if path == "watchlist":
@@ -227,6 +230,8 @@ def api_post(path):
     parts = path.split("/")
     if len(parts) == 3 and parts[0] == "sale-listings":
         return jsonify(service.change_sale_listing(int(parts[1]), parts[2], payload))
+    if len(parts) == 3 and parts[0] == "sale-groups":
+        return jsonify(service.change_sale_group(int(parts[1]), parts[2]))
     if len(parts) >= 2 and parts[0] == "items":
         item_id = int(parts[1])
         if len(parts) == 2:
@@ -247,7 +252,7 @@ def api_post(path):
 
 def database_backup():
     table_names = ["settings", "categories", "products", "purchase_batches", "items",
-                   "sales", "watchlist", "activity_log", "sale_listings", "sale_listing_items"]
+                   "sales", "watchlist", "activity_log", "sale_listings", "sale_listing_items", "sale_groups"]
     stream = io.BytesIO()
     with db() as conn, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         for table in table_names:
