@@ -2,6 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "flask",
   "regions": ["dub1"],
+  "crons": [
+    {"path": "/api/telegram/resume", "schedule": "0 0 * * *"}
+  ],
   "functions": {
     "index.py": {
       "maxDuration": 60,

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import json
+import os
 import secrets
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -110,10 +112,11 @@ def health():
             conn.execute("SELECT barcode FROM items LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_drafts LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_updates LIMIT 0")
+            conn.execute("SELECT 1 FROM telegram_photo_queue LIMIT 0")
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 10})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 11})
 
 
 @app.route("/api/auth/state")
@@ -165,6 +168,20 @@ def telegram_webhook():
         telegram.handle_update(update)
     except telegram.ProviderError:
         return "", 502
+    return "", 204
+
+
+@app.get("/api/telegram/resume")
+def telegram_resume():
+    secret = os.environ.get("CRON_SECRET", "")
+    authorization = request.headers.get("Authorization", "")
+    if not secret or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+        return "", 401
+    if telegram.configured():
+        try:
+            telegram.resume_queue(int(os.environ["DADOU_TELEGRAM_USER_ID"]))
+        except telegram.ProviderError:
+            return "", 502
     return "", 204
 
 

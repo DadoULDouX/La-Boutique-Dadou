@@ -6,7 +6,7 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -33,6 +33,7 @@ DETAILS = {
 EDIT_FIELDS = {label.casefold(): key for key, label in DETAILS.items()}
 EDIT_FIELDS["code"] = "barcode"
 HELP = "Envoie une seule photo avec la légende « Achat 18 € · Vente 35 € ». Je te proposerai une fiche à valider."
+PARIS = ZoneInfo("Europe/Paris")
 
 
 class ProviderError(RuntimeError):
@@ -43,6 +44,10 @@ class ProviderLimit(ProviderError):
     pass
 
 
+class TelegramFileUnavailable(ProviderError):
+    pass
+
+
 def _read(url, *, payload=None, headers=None, timeout=6, limit=1_000_000):
     request = Request(url, data=json.dumps(payload).encode() if payload is not None else None,
                       headers={"Content-Type": "application/json", **(headers or {})})
@@ -50,8 +55,17 @@ def _read(url, *, payload=None, headers=None, timeout=6, limit=1_000_000):
         with urlopen(request, timeout=timeout) as response:
             data = response.read(limit + 1)
     except HTTPError as exc:
-        if exc.code == 429:
-            raise ProviderLimit("Service temporairement limité.") from None
+        host = urlsplit(url).hostname
+        if host == "api.telegram.org" and url.endswith("/getFile") and exc.code == 400:
+            raise TelegramFileUnavailable("Telegram ne retrouve plus cette photo. Renvoie-la si nécessaire.") from None
+        if exc.code == 429 and host == "api.cloudflare.com":
+            try:
+                payload = json.loads(exc.read(16_384))
+                errors = [*payload.get("errors", []), payload.get("error")]
+            except (ValueError, OSError):
+                errors = []
+            if any(isinstance(error, dict) and str(error.get("code")) == "3036" for error in errors):
+                raise ProviderLimit("Quota quotidien atteint.") from None
         raise ProviderError("Service externe indisponible.") from None
     except (OSError, URLError):
         raise ProviderError("Service externe indisponible.") from None
@@ -116,14 +130,18 @@ def activate():
                   allowed_updates=["message", "callback_query"], max_connections=1)
 
 
-def _photo_data(photos):
+def _select_photo(photos):
     eligible = [photo for photo in photos if photo.get("file_size", 0) <= PHOTO_LIMIT]
     if not eligible:
         raise ValueError("La photo est trop volumineuse. Envoie une photo compressée dans Telegram.")
     photo = min(eligible, key=lambda p: (
         max(p["width"], p["height"]) < 700, abs(max(p["width"], p["height"]) - 900)
     ))
-    file_path = telegram_call("getFile", file_id=photo["file_id"]).get("file_path")
+    return photo["file_id"]
+
+
+def _photo_data(file_id):
+    file_path = telegram_call("getFile", file_id=file_id).get("file_path")
     if not file_path:
         raise ProviderError("Photo Telegram indisponible.")
     token = os.environ["DADOU_TELEGRAM_BOT_TOKEN"]
@@ -133,7 +151,7 @@ def _photo_data(photos):
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
 
 
-def _analyze(photos, categories):
+def _analyze(file_id, categories):
     instructions = (
         "Identifie l’article principal pour un inventaire de revente. Écris un nom court en français. "
         "Si le modèle exact est incertain, nomme uniquement le type d’objet que tu reconnais. "
@@ -158,7 +176,7 @@ def _analyze(photos, categories):
             "temperature": 0.1,
             "messages": [{"role": "user", "content": [
                 {"type": "text", "text": instructions},
-                {"type": "image_url", "image_url": {"url": _photo_data(photos)}},
+                {"type": "image_url", "image_url": {"url": _photo_data(file_id)}},
             ]}],
             "response_format": {"type": "json_object"},
         },
@@ -222,15 +240,19 @@ def _summary(draft_id, data, category_name):
     return {"text": "\n".join(lines), "reply_markup": {"inline_keyboard": [buttons]}}
 
 
+def _draft_summary(conn, draft_id, data):
+    category = conn.execute("SELECT name FROM categories WHERE id=?", (data.get("category_id"),)).fetchone()
+    return _summary(draft_id, data, category["name"] if category else None)
+
+
 def _save_draft(conn, chat_id, draft_id, data):
     conn.execute(
-        """INSERT INTO telegram_drafts(chat_id,draft_id,payload,expires_at) VALUES(?,?,?,now()+interval '24 hours')
+        """INSERT INTO telegram_drafts(chat_id,draft_id,payload,expires_at) VALUES(?,?,?,'infinity')
            ON CONFLICT(chat_id) DO UPDATE SET draft_id=excluded.draft_id,payload=excluded.payload,
            expires_at=excluded.expires_at""",
         (chat_id, draft_id, Jsonb(data)),
     )
-    category = conn.execute("SELECT name FROM categories WHERE id=?", (data.get("category_id"),)).fetchone()
-    return _summary(draft_id, data, category["name"] if category else None)
+    return _draft_summary(conn, draft_id, data)
 
 
 def _edit(text, data):
@@ -264,9 +286,9 @@ def _reply(conn, chat_id, message, callback):
             data = draft["payload"]
             if not data.get("designation") or not all(key in data for key in ("purchase_price", "list_price")):
                 return {"text": "Complète le nom et les deux prix avant d’ajouter la fiche."}
-            today = datetime.now(ZoneInfo("Europe/Paris")).date().isoformat()
+            purchase_date = data.get("purchase_date") or datetime.now(PARIS).date().isoformat()
             notes = "\n".join(f"{DETAILS[key]} : {data[key]}" for key in ("brand", "model", "reference") if data.get(key))
-            item = service.save_item({**data, "purchase_date": today, "notes": notes}, connection=conn)
+            item = service.save_item({**data, "purchase_date": purchase_date, "notes": notes}, connection=conn)
             reply = {"text": f"Article ajouté à l’inventaire · {item['code']} · {item['designation']}"}
         elif action == "cancel":
             reply = {"text": "Brouillon annulé."}
@@ -278,6 +300,8 @@ def _reply(conn, chat_id, message, callback):
     text = message.get("text", "").strip()
     if text in {"/start", "/ajouter"}:
         return {"text": HELP}
+    if text == "/reprendre" and draft:
+        return _draft_summary(conn, draft["draft_id"], draft["payload"])
     if text == "/annuler":
         conn.execute("DELETE FROM telegram_drafts WHERE chat_id=?", (chat_id,))
         return {"text": "Brouillon annulé."}
@@ -285,21 +309,21 @@ def _reply(conn, chat_id, message, callback):
         caption = message.get("caption", "")
         if message.get("media_group_id"):
             return {"text": "Envoie une photo à la fois, sans créer d’album."} if caption else None
-        if draft:
-            return {"text": "Un brouillon est en cours. Termine-le ou envoie /annuler avant une nouvelle photo."}
         try:
-            data = _analyze(message["photo"], list(conn.execute("SELECT id,name FROM categories ORDER BY name")))
-        except ProviderLimit:
-            return {"text": "L’analyse gratuite est temporairement limitée. Réessaie plus tard."}
-        except ProviderError:
-            return {"text": "L’analyse de la photo est indisponible. Réessaie dans quelques instants."}
+            file_id = _select_photo(message["photo"])
         except ValueError as exc:
             return {"text": str(exc)}
-        data.update(_prices(caption))
+        data = _prices(caption)
         amount = re.fullmatch(rf"\s*({AMOUNT})\s*(?:€|eur)?\s*", caption, re.I)
         if amount:
             data["purchase_price"] = amount[1].replace(",", ".")
-        return _save_draft(conn, chat_id, secrets.token_hex(8), data)
+        data["purchase_date"] = datetime.fromtimestamp(message["date"], PARIS).date().isoformat()
+        conn.execute(
+            """INSERT INTO telegram_photo_queue(chat_id,message_id,file_id,details) VALUES(?,?,?,?)
+               ON CONFLICT(chat_id,message_id) DO NOTHING""",
+            (chat_id, message["message_id"], file_id, Jsonb(data)),
+        )
+        return {"text": "Photo en attente. Je t’enverrai la fiche dès qu’elle pourra être analysée."}
     if draft and text:
         data = draft["payload"]
         try:
@@ -309,7 +333,63 @@ def _reply(conn, chat_id, message, callback):
         if changes:
             return _save_draft(conn, chat_id, secrets.token_hex(8), {**data, **changes})
         return {"text": "Tu peux préciser « Achat 18 € », « Vente 35 € » ou « Nom : … »."}
-    return {"text": HELP}
+    return None if text == "/reprendre" else {"text": HELP}
+
+
+def _prepare_next_photo(chat_id):
+    with db() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
+        row = conn.execute(
+            """SELECT message_id,file_id,details,reply,retry_at
+               FROM telegram_photo_queue WHERE chat_id=? ORDER BY message_id LIMIT 1""",
+            (chat_id,),
+        ).fetchone()
+        if not row or row["reply"]:
+            return
+        now = datetime.now(timezone.utc)
+        if row["retry_at"] > now or conn.execute(
+            "SELECT 1 FROM telegram_drafts WHERE chat_id=? AND expires_at>now()", (chat_id,)
+        ).fetchone():
+            return
+        categories = list(conn.execute("SELECT id,name FROM categories ORDER BY name"))
+        try:
+            data = _analyze(row["file_id"], categories)
+        except (ValueError, TelegramFileUnavailable) as exc:
+            reply = {"text": str(exc)}
+        except ProviderError as exc:
+            now = datetime.now(timezone.utc)
+            at_limit = isinstance(exc, ProviderLimit)
+            retry_at = ((now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                        if at_limit else now + timedelta(minutes=10))
+            conn.execute(
+                "UPDATE telegram_photo_queue SET retry_at=? WHERE chat_id=? AND message_id=?",
+                (retry_at, chat_id, row["message_id"]),
+            )
+            return
+        else:
+            reply = _save_draft(conn, chat_id, secrets.token_hex(8), {**data, **row["details"]})
+        conn.execute(
+            """UPDATE telegram_photo_queue SET file_id=NULL,details='{}'::jsonb,reply=?
+               WHERE chat_id=? AND message_id=?""",
+            (Jsonb(reply), chat_id, row["message_id"]),
+        )
+
+
+def resume_queue(chat_id):
+    _prepare_next_photo(chat_id)
+    with db() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
+        row = conn.execute(
+            """SELECT message_id,reply FROM telegram_photo_queue
+               WHERE chat_id=? AND reply IS NOT NULL ORDER BY message_id LIMIT 1""",
+            (chat_id,),
+        ).fetchone()
+        if row:
+            telegram_call("sendMessage", chat_id=chat_id, reply_parameters={
+                "message_id": row["message_id"], "allow_sending_without_reply": True
+            }, **row["reply"])
+            conn.execute("DELETE FROM telegram_photo_queue WHERE chat_id=? AND message_id=?",
+                         (chat_id, row["message_id"]))
 
 
 def handle_update(update):
@@ -339,3 +419,4 @@ def handle_update(update):
             pass
     if reply:
         telegram_call("sendMessage", chat_id=owner, **reply)
+    resume_queue(owner)

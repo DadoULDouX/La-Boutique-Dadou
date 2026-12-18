@@ -17,6 +17,9 @@ La migration `sql/004_sale_groups.sql` permet d’enregistrer plusieurs annonces
 La migration `sql/005_telegram_inventory.sql` ajoute le code-barres des articles et les brouillons Telegram.
 Appliquez-la avant de déployer le code qui l’utilise.
 
+La migration `sql/006_telegram_photo_queue.sql` ajoute la file de reprise des photos Telegram.
+Appliquez-la avant le déploiement.
+
 ## Ajouter un article avec Telegram
 
 Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans l’environnement de production de Vercel.
@@ -28,6 +31,7 @@ Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans
 | `DADOU_TELEGRAM_WEBHOOK_SECRET` | Secret aléatoire de 32 caractères minimum utilisant lettres, chiffres, tirets ou underscores. |
 | `DADOU_CLOUDFLARE_ACCOUNT_ID` | Identifiant du compte Cloudflare sur l’offre Workers Free. |
 | `DADOU_CLOUDFLARE_AI_TOKEN` | Jeton Workers AI de ce compte, enregistré comme secret. |
+| `CRON_SECRET` | Secret Vercel protégeant la relance quotidienne. |
 | `DADOU_PUBLIC_URL` | Origine HTTPS publique de la boutique. Facultative lorsque Vercel fournit `VERCEL_PROJECT_PRODUCTION_URL`. |
 
 Dans Cloudflare, sélectionnez **Workers AI → Use REST API** pour créer le jeton et copier l’identifiant du compte.
@@ -39,12 +43,17 @@ Pour retrouver l’identifiant Telegram avant l’activation, envoyez `/start` a
 
 Après le déploiement des variables, ouvrez **Telegram → Activer le bot** dans la boutique.
 Envoyez une photo au bot en privé avec la légende `Achat 18 € · Vente 35 €`. Si vous donnez un seul prix,
-le bot demande le prix manquant. L’article est enregistré à la date du jour en France après validation.
+le bot demande le prix manquant. Après validation, l’achat est enregistré à la date d’envoi de la photo,
+heure de Paris.
 Le prix de vente saisi est le prix affiché de la fiche en stock.
 
 La boutique télécharge une seule version JPEG compressée de la photo, limitée à 500 Ko. Elle l’envoie une
 fois à Cloudflare Workers AI en mode synchrone avec `store: false` et garde uniquement les données textuelles
-du brouillon. Voir la [politique de traitement des données de Workers AI](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+du brouillon. Si le quota est épuisé, la file conserve seulement la référence de la photo dans Telegram,
+les prix et la date. La relance quotidienne Vercel démarre après minuit UTC avec le quota renouvelé.
+Le bot présente une fiche à la fois et passe à la suivante après validation ou annulation. La commande
+`/reprendre` affiche le brouillon ouvert ou relance l’analyse si elle peut reprendre.
+Voir la [politique de traitement des données de Workers AI](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
 
 Dans **Inventaire → Scanner**, la caméra lit le code sur le téléphone. La recherche envoie uniquement
 le code lu. Le lecteur embarqué provient de [ZXing Browser 0.1.5](https://www.npmjs.com/package/@zxing/browser/v/0.1.5).
