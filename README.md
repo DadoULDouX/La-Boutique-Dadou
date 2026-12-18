@@ -26,9 +26,13 @@ Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans
 | `DADOU_TELEGRAM_BOT_TOKEN` | Jeton du bot donné par BotFather, enregistré comme secret. |
 | `DADOU_TELEGRAM_USER_ID` | Identifiant numérique du compte Telegram autorisé. |
 | `DADOU_TELEGRAM_WEBHOOK_SECRET` | Secret aléatoire de 32 caractères minimum utilisant lettres, chiffres, tirets ou underscores. |
-| `OPENAI_API_KEY` | Clé d’un projet API OpenAI, enregistrée comme secret. |
+| `DADOU_CLOUDFLARE_ACCOUNT_ID` | Identifiant du compte Cloudflare sur l’offre Workers Free. |
+| `DADOU_CLOUDFLARE_AI_TOKEN` | Jeton Workers AI de ce compte, enregistré comme secret. |
 | `DADOU_PUBLIC_URL` | Origine HTTPS publique de la boutique. Facultative lorsque Vercel fournit `VERCEL_PROJECT_PRODUCTION_URL`. |
-| `DADOU_VISION_MODEL` | Modèle compatible image et sortie structurée. Par défaut, `gpt-4.1-mini`. |
+
+Dans Cloudflare, sélectionnez **Workers AI → Use REST API** pour créer le jeton et copier l’identifiant du compte.
+Utilisez un compte sur l’offre Workers Free sans activer Workers Paid. La limite quotidienne bloque alors
+les requêtes supplémentaires. La boutique utilise Gemma 4 via l’API Workers AI et ne bascule vers aucun service payant.
 
 Pour retrouver l’identifiant Telegram avant l’activation, envoyez `/start` au bot dédié, puis consultez
 `message.from.id` dans le résultat de la méthode Bot API `getUpdates`. Gardez le jeton du bot dans votre environnement privé.
@@ -39,8 +43,8 @@ le bot demande le prix manquant. L’article est enregistré à la date du jour 
 Le prix de vente saisi est le prix affiché de la fiche en stock.
 
 La boutique télécharge une seule version JPEG compressée de la photo, limitée à 500 Ko. Elle l’envoie une
-fois à l’API OpenAI avec `store: false` et garde uniquement les données textuelles du brouillon.
-La conservation éventuelle par les fournisseurs dépend de leurs paramètres.
+fois à Cloudflare Workers AI en mode synchrone avec `store: false` et garde uniquement les données textuelles
+du brouillon. Voir la [politique de traitement des données de Workers AI](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
 
 Dans **Inventaire → Scanner**, la caméra lit le code sur le téléphone. La recherche envoie uniquement
 le code lu. Le lecteur embarqué provient de [ZXing Browser 0.1.5](https://www.npmjs.com/package/@zxing/browser/v/0.1.5).
