@@ -68,6 +68,10 @@ class TelegramFileUnavailable(ProviderError):
     pass
 
 
+class ExternalConnectionError(ProviderError):
+    pass
+
+
 def _read(url, *, payload=None, headers=None, timeout=6, limit=1_000_000):
     request = Request(url, data=json.dumps(payload).encode() if payload is not None else None,
                       headers={"Content-Type": "application/json", **(headers or {})})
@@ -92,10 +96,12 @@ def _read(url, *, payload=None, headers=None, timeout=6, limit=1_000_000):
                 raise ProviderLimit("Quota quotidien atteint.") from None
         else:
             logger.warning("Telegram HTTP %s", exc.code)
+            if exc.code in (408, 500, 502, 503, 504):
+                raise ExternalConnectionError("Connexion à Telegram interrompue.") from None
         raise ProviderError("Service externe indisponible.") from None
     except (OSError, URLError) as exc:
         logger.warning("External request failed at %s (%s)", urlsplit(url).hostname, type(exc).__name__)
-        raise ProviderError("Service externe indisponible.") from None
+        raise ExternalConnectionError("Service externe indisponible.") from None
     if len(data) > limit:
         raise ProviderError("Réponse trop volumineuse.")
     return data
@@ -168,11 +174,19 @@ def _select_photo(photos):
 
 
 def _photo_bytes(file_id):
-    file_path = telegram_call("getFile", file_id=file_id).get("file_path")
+    try:
+        file = telegram_call("getFile", file_id=file_id)
+    except ExternalConnectionError:
+        file = telegram_call("getFile", file_id=file_id)
+    file_path = file.get("file_path")
     if not file_path:
         raise ProviderError("Photo Telegram indisponible.")
     token = os.environ["DADOU_TELEGRAM_BOT_TOKEN"]
-    raw = _read(f"https://api.telegram.org/file/bot{token}/{quote(file_path)}", limit=PHOTO_LIMIT)
+    url = f"https://api.telegram.org/file/bot{token}/{quote(file_path)}"
+    try:
+        raw = _read(url, limit=PHOTO_LIMIT)
+    except ExternalConnectionError:
+        raw = _read(url, limit=PHOTO_LIMIT)
     if not raw.startswith(b"\xff\xd8"):
         raise ValueError("Envoie l’image comme photo Telegram au format JPEG.")
     return raw
