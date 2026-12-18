@@ -112,11 +112,12 @@ def health():
             conn.execute("SELECT barcode FROM items LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_drafts LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_updates LIMIT 0")
-            conn.execute("SELECT 1 FROM telegram_photo_queue LIMIT 0")
+            conn.execute("SELECT extra_file_ids FROM telegram_photo_queue LIMIT 0")
+            conn.execute("SELECT 1 FROM telegram_photo_albums LIMIT 0")
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 11})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 12})
 
 
 @app.route("/api/auth/state")

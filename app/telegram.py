@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -19,6 +20,7 @@ from .database import db
 
 
 PHOTO_LIMIT = 500_000
+ALBUM_LIMIT = 3
 VISION_MODEL = "@cf/google/gemma-4-26b-a4b-it"
 AMOUNT = r"[0-9]{1,8}(?:[.,][0-9]{1,2})?"
 AMOUNT_LABEL = re.compile(rf"\b(achat|vente)\b\s*[:=]?\s*({AMOUNT})(?![\d.,])", re.I)
@@ -32,7 +34,8 @@ DETAILS = {
 }
 EDIT_FIELDS = {label.casefold(): key for key, label in DETAILS.items()}
 EDIT_FIELDS["code"] = "barcode"
-HELP = "Envoie une seule photo avec la légende « Achat 18 € · Vente 35 € ». Je te proposerai une fiche à valider."
+HELP = ("Envoie une photo ou un album de trois photos maximum du même article. "
+        "Exemple de légende : « Achat 18 € · Vente 35 € ».")
 PARIS = ZoneInfo("Europe/Paris")
 
 
@@ -151,9 +154,10 @@ def _photo_data(file_id):
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
 
 
-def _analyze(file_id, categories):
+def _analyze(file_ids, categories):
     instructions = (
-        "Identifie l’article principal pour un inventaire de revente. Écris un nom court en français. "
+        "Les images montrent le même article sous différents angles. "
+        "Identifie cet article pour un inventaire de revente. Écris un nom court en français. "
         "Si le modèle exact est incertain, nomme uniquement le type d’objet que tu reconnais. "
         "Laisse null pour toute information illisible, absente ou incertaine. "
         "Pour le code-barres, transcris uniquement la suite intégrale imprimée sous le code. "
@@ -165,6 +169,11 @@ def _analyze(file_id, categories):
         "Catégories disponibles : "
         + json.dumps({category["id"]: category["name"] for category in categories}, ensure_ascii=False)
     )
+    if len(file_ids) == 1:
+        images = [_photo_data(file_ids[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=ALBUM_LIMIT) as executor:
+            images = list(executor.map(_photo_data, file_ids))
     account_id = os.environ["DADOU_CLOUDFLARE_ACCOUNT_ID"]
     response = _read(
         f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions",
@@ -176,7 +185,7 @@ def _analyze(file_id, categories):
             "temperature": 0.1,
             "messages": [{"role": "user", "content": [
                 {"type": "text", "text": instructions},
-                {"type": "image_url", "image_url": {"url": _photo_data(file_id)}},
+                *({"type": "image_url", "image_url": {"url": image}} for image in images),
             ]}],
             "response_format": {"type": "json_object"},
         },
@@ -272,12 +281,65 @@ def _edit(text, data):
     return changes
 
 
+def _add_album_photo(conn, chat_id, album_id, message_id, file_id, data):
+    album = conn.execute(
+        "SELECT photos,queued FROM telegram_photo_albums WHERE chat_id=? AND album_id=?",
+        (chat_id, album_id),
+    ).fetchone()
+    if album and album["queued"]:
+        return None
+    if album:
+        photos = album["photos"]
+        if str(message_id) in photos:
+            return None
+        if len(photos) < ALBUM_LIMIT:
+            photos[str(message_id)] = file_id
+        conn.execute(
+            """UPDATE telegram_photo_albums SET photos=?, details=details || ?, updated_at=now()
+               WHERE chat_id=? AND album_id=?""",
+            (Jsonb(photos), Jsonb(data), chat_id, album_id),
+        )
+        return None
+    conn.execute(
+        """INSERT INTO telegram_photo_albums(chat_id,album_id,message_id,photos,details)
+           VALUES(?,?,?,?,?)""",
+        (chat_id, album_id, message_id, Jsonb({str(message_id): file_id}), Jsonb(data)),
+    )
+    return {
+        "text": "Pour un même article, j’analyse jusqu’à trois vues. Une fois l’envoi terminé, touche Analyser l’album.",
+        "reply_markup": {"inline_keyboard": [[{"text": "Analyser l’album", "callback_data": f"album:{album_id}"}]]},
+    }
+
+
+def _queue_album(conn, chat_id, album_id):
+    album = conn.execute(
+        "SELECT message_id,photos,details,queued FROM telegram_photo_albums WHERE chat_id=? AND album_id=?",
+        (chat_id, album_id),
+    ).fetchone()
+    if not album or album["queued"]:
+        return {"text": "Cet album est déjà pris en charge ou a expiré."}
+    file_ids = [album["photos"][key] for key in sorted(album["photos"], key=int)]
+    conn.execute(
+        """INSERT INTO telegram_photo_queue(chat_id,message_id,file_id,extra_file_ids,details)
+           VALUES(?,?,?,?,?) ON CONFLICT(chat_id,message_id) DO NOTHING""",
+        (chat_id, album["message_id"], file_ids[0], file_ids[1:], Jsonb(album["details"])),
+    )
+    conn.execute(
+        """UPDATE telegram_photo_albums SET queued=true,photos='{}'::jsonb,details='{}'::jsonb,updated_at=now()
+           WHERE chat_id=? AND album_id=?""",
+        (chat_id, album_id),
+    )
+    return {"text": "Album en attente. Il formera une seule fiche."}
+
+
 def _reply(conn, chat_id, message, callback):
     draft = conn.execute(
         "SELECT draft_id,payload FROM telegram_drafts WHERE chat_id=? AND expires_at>now()", (chat_id,)
     ).fetchone()
     if callback:
         action, _, draft_id = callback.get("data", "").partition(":")
+        if action == "album":
+            return _queue_album(conn, chat_id, draft_id)
         if not draft or draft["draft_id"] != draft_id:
             return {"text": "Cette fiche a déjà été traitée ou a expiré."}
         if action == "edit":
@@ -307,8 +369,6 @@ def _reply(conn, chat_id, message, callback):
         return {"text": "Brouillon annulé."}
     if message.get("photo"):
         caption = message.get("caption", "")
-        if message.get("media_group_id"):
-            return {"text": "Envoie une photo à la fois, sans créer d’album."} if caption else None
         try:
             file_id = _select_photo(message["photo"])
         except ValueError as exc:
@@ -318,6 +378,8 @@ def _reply(conn, chat_id, message, callback):
         if amount:
             data["purchase_price"] = amount[1].replace(",", ".")
         data["purchase_date"] = datetime.fromtimestamp(message["date"], PARIS).date().isoformat()
+        if message.get("media_group_id"):
+            return _add_album_photo(conn, chat_id, message["media_group_id"], message["message_id"], file_id, data)
         conn.execute(
             """INSERT INTO telegram_photo_queue(chat_id,message_id,file_id,details) VALUES(?,?,?,?)
                ON CONFLICT(chat_id,message_id) DO NOTHING""",
@@ -339,8 +401,9 @@ def _reply(conn, chat_id, message, callback):
 def _prepare_next_photo(chat_id):
     with db() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
+        conn.execute("DELETE FROM telegram_photo_albums WHERE updated_at<now()-interval '7 days'")
         row = conn.execute(
-            """SELECT message_id,file_id,details,reply,retry_at
+            """SELECT message_id,file_id,extra_file_ids,details,reply,retry_at
                FROM telegram_photo_queue WHERE chat_id=? ORDER BY message_id LIMIT 1""",
             (chat_id,),
         ).fetchone()
@@ -353,7 +416,7 @@ def _prepare_next_photo(chat_id):
             return
         categories = list(conn.execute("SELECT id,name FROM categories ORDER BY name"))
         try:
-            data = _analyze(row["file_id"], categories)
+            data = _analyze([row["file_id"], *row["extra_file_ids"]], categories)
         except (ValueError, TelegramFileUnavailable) as exc:
             reply = {"text": str(exc)}
         except ProviderError as exc:
@@ -369,7 +432,7 @@ def _prepare_next_photo(chat_id):
         else:
             reply = _save_draft(conn, chat_id, secrets.token_hex(8), {**data, **row["details"]})
         conn.execute(
-            """UPDATE telegram_photo_queue SET file_id=NULL,details='{}'::jsonb,reply=?
+            """UPDATE telegram_photo_queue SET file_id=NULL,extra_file_ids='{}',details='{}'::jsonb,reply=?
                WHERE chat_id=? AND message_id=?""",
             (Jsonb(reply), chat_id, row["message_id"]),
         )
@@ -419,4 +482,5 @@ def handle_update(update):
             pass
     if reply:
         telegram_call("sendMessage", chat_id=owner, **reply)
-    resume_queue(owner)
+    if not message.get("media_group_id") or callback:
+        resume_queue(owner)

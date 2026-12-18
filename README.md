@@ -20,6 +20,9 @@ Appliquez-la avant de déployer le code qui l’utilise.
 La migration `sql/006_telegram_photo_queue.sql` ajoute la file de reprise des photos Telegram.
 Appliquez-la avant le déploiement.
 
+La migration `sql/007_telegram_photo_albums.sql` ajoute la prise en charge des albums Telegram.
+Appliquez-la avant le déploiement.
+
 ## Ajouter un article avec Telegram
 
 Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans l’environnement de production de Vercel.
@@ -42,13 +45,14 @@ Pour retrouver l’identifiant Telegram avant l’activation, envoyez `/start` a
 `message.from.id` dans le résultat de la méthode Bot API `getUpdates`. Gardez le jeton du bot dans votre environnement privé.
 
 Après le déploiement des variables, ouvrez **Telegram → Activer le bot** dans la boutique.
-Envoyez une photo au bot en privé avec la légende `Achat 18 € · Vente 35 €`. Si vous donnez un seul prix,
+Envoyez une photo ou un album de trois vues maximum du même article au bot en privé, avec la légende
+`Achat 18 € · Vente 35 €`. Pour un album, touchez **Analyser l’album** une fois l’envoi terminé. Si vous donnez un seul prix,
 le bot demande le prix manquant. Après validation, l’achat est enregistré à la date d’envoi de la photo,
 heure de Paris.
 Le prix de vente saisi est le prix affiché de la fiche en stock.
 
-La boutique télécharge une seule version JPEG compressée de la photo, limitée à 500 Ko. Elle l’envoie une
-fois à Cloudflare Workers AI en mode synchrone avec `store: false` et garde uniquement les données textuelles
+La boutique télécharge une seule version JPEG compressée par photo, limitée à 500 Ko. Elle regroupe les vues
+dans une requête Cloudflare Workers AI avec `store: false` et garde uniquement les données textuelles
 du brouillon. Si le quota est épuisé, la file conserve seulement la référence de la photo dans Telegram,
 les prix et la date. La relance quotidienne Vercel démarre après minuit UTC avec le quota renouvelé.
 Le bot présente une fiche à la fois et passe à la suivante après validation ou annulation. La commande
