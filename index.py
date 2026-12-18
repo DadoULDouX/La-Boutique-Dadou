@@ -113,12 +113,12 @@ def health():
             conn.execute("SELECT show_in_listing_queue FROM items LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_drafts LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_updates LIMIT 0")
-            conn.execute("SELECT extra_file_ids FROM telegram_photo_queue LIMIT 0")
+            conn.execute("SELECT extra_file_ids,attempts FROM telegram_photo_queue LIMIT 0")
             conn.execute("SELECT 1 FROM telegram_photo_albums LIMIT 0")
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 17})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 18})
 
 
 @app.route("/api/auth/state")
@@ -175,9 +175,9 @@ def telegram_webhook():
 
 @app.get("/api/telegram/resume")
 def telegram_resume():
-    secret = os.environ.get("CRON_SECRET", "")
-    authorization = request.headers.get("Authorization", "")
-    if not secret or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+    authorization = request.headers.get("Authorization", "").encode()
+    secrets = (os.environ.get("CRON_SECRET"), os.environ.get("DADOU_TELEGRAM_RETRY_SECRET"))
+    if not any(secret and hmac.compare_digest(authorization, f"Bearer {secret}".encode()) for secret in secrets):
         return "", 401
     if telegram.configured():
         try:

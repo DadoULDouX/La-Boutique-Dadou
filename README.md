@@ -26,6 +26,11 @@ Appliquez-la avant le déploiement.
 La migration `sql/008_listing_queue.sql` permet d’afficher les nouveaux articles unitaires
 dans **Articles à mettre en vente**. Les articles et annonces existants gardent leur flux actuel.
 
+La migration `sql/009_telegram_queue_retries.sql` planifie les reprises après une coupure temporaire.
+Elle utilise la valeur `dadou_telegram_retry_secret` dans Supabase Vault, identique à
+`DADOU_TELEGRAM_RETRY_SECRET` dans Vercel. Le contrôle a lieu toutes les deux minutes. Il appelle
+la boutique uniquement si la première photo ou le premier album peut être traité ou notifié.
+
 ## Ajouter un article avec Telegram
 
 Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans l’environnement de production de Vercel.
@@ -38,6 +43,7 @@ Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans
 | `DADOU_CLOUDFLARE_ACCOUNT_ID` | Identifiant du compte Cloudflare sur l’offre Workers Free. |
 | `DADOU_CLOUDFLARE_AI_TOKEN` | Jeton Workers AI de ce compte, enregistré comme secret. |
 | `CRON_SECRET` | Secret Vercel protégeant la relance quotidienne. |
+| `DADOU_TELEGRAM_RETRY_SECRET` | Secret partagé avec Supabase Vault pour les relances après interruption. |
 | `DADOU_PUBLIC_URL` | Origine HTTPS publique de la boutique. Facultative lorsque Vercel fournit `VERCEL_PROJECT_PRODUCTION_URL`. |
 
 Dans Cloudflare, sélectionnez **Workers AI → Use REST API** pour créer le jeton et copier l’identifiant du compte.

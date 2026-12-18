@@ -281,7 +281,7 @@ def _analyze(file_ids, categories):
                 *({"type": "image_url", "image_url": {"url": image}} for image in images),
             ]}],
         },
-        timeout=24,
+        timeout=45,
     )
     data = _inventory_response(response)
     result = {key: data[key].strip()[:_detail_length(key)] if isinstance(data.get(key), str) else "" for key in DETAILS}
@@ -519,7 +519,7 @@ def _prepare_next_photo(chat_id, *, retry_now=False):
         conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
         conn.execute("DELETE FROM telegram_photo_albums WHERE updated_at<now()-interval '7 days'")
         row = conn.execute(
-            """SELECT message_id,file_id,extra_file_ids,details,reply,retry_at
+            """SELECT message_id,file_id,extra_file_ids,details,reply,retry_at,attempts
                FROM telegram_photo_queue WHERE chat_id=? ORDER BY message_id LIMIT 1""",
             (chat_id,),
         ).fetchone()
@@ -539,12 +539,18 @@ def _prepare_next_photo(chat_id, *, retry_now=False):
         except ProviderError as exc:
             now = datetime.now(timezone.utc)
             at_limit = isinstance(exc, ProviderLimit)
+            attempts = row["attempts"] + 1
+            backoff = 2 if attempts <= 3 else 15 if attempts <= 6 else 60
             retry_at = ((now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-                        if at_limit else now + timedelta(minutes=10))
+                        if at_limit else now + timedelta(minutes=backoff))
             conn.execute(
-                "UPDATE telegram_photo_queue SET retry_at=? WHERE chat_id=? AND message_id=?",
-                (retry_at, chat_id, row["message_id"]),
+                "UPDATE telegram_photo_queue SET retry_at=?,attempts=? WHERE chat_id=? AND message_id=?",
+                (retry_at, attempts, chat_id, row["message_id"]),
             )
+            if attempts == 1:
+                if at_limit:
+                    return "Quota gratuit atteint. Je reprendrai automatiquement quand il sera renouvelé."
+                return "L’analyse a été interrompue. Je réessaierai automatiquement dans quelques minutes. Garde tes photos dans cette conversation."
             return
         else:
             reply = _save_draft(conn, chat_id, secrets.token_hex(8), {**data, **row["details"]})
@@ -556,7 +562,12 @@ def _prepare_next_photo(chat_id, *, retry_now=False):
 
 
 def resume_queue(chat_id, *, retry_now=False):
-    _prepare_next_photo(chat_id, retry_now=retry_now)
+    notice = _prepare_next_photo(chat_id, retry_now=retry_now)
+    if notice:
+        try:
+            telegram_call("sendMessage", chat_id=chat_id, text=notice)
+        except ProviderError:
+            logger.warning("Telegram retry notice could not be delivered")
     with db() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
         row = conn.execute(
