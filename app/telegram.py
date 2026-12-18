@@ -51,7 +51,7 @@ EDIT_FIELDS = {label.casefold(): key for key, label in DETAILS.items()}
 EDIT_FIELDS.update({"code": "barcode", "artiste": "creator", "auteur": "creator"})
 MEDIA_CATEGORIES = {"cd", "disque", "disques", "vinyle", "vinyles", "dvd", "blu-ray", "livre", "livres", "jeu vidéo", "jeux vidéo"}
 HELP = ("Envoie une photo ou un album de trois photos maximum du même article. "
-        "Exemple de légende : « Achat 18 € · Vente 35 € ».")
+        "Exemple de légende : « Achat 18 € ». Le prix de revente est facultatif.")
 PARIS = ZoneInfo("Europe/Paris")
 logger = logging.getLogger(__name__)
 
@@ -323,17 +323,16 @@ def _summary(draft_id, data, category_name):
         lines.append("Code-barres : à renseigner. Envoie un gros plan avec la légende « Code-barres » ou saisis le numéro.")
     for key, label in (("purchase_price", "Achat"), ("list_price", "Vente souhaitée")):
         value = data.get(key)
-        lines.append(f"{label} : {value.replace('.', ',')} €" if value is not None else f"{label} : à renseigner")
+        empty = "facultative, à renseigner plus tard" if key == "list_price" else "à renseigner"
+        lines.append(f"{label} : {value.replace('.', ',')} €" if value is not None else f"{label} : {empty}")
     buttons = []
-    if data.get("designation") and all(key in data for key in ("purchase_price", "list_price")):
-        buttons.append({"text": "Ajouter", "callback_data": f"add:{draft_id}"})
+    if data.get("designation") and "purchase_price" in data:
+        buttons.append({"text": "Ajouter au stock", "callback_data": f"add:{draft_id}"})
     else:
         if not data.get("designation"):
             lines.append("Indique le nom avec « Nom : … ».")
         if "purchase_price" not in data:
             lines.append("Indique le prix d’achat avec « Achat 18 € ».")
-        if "list_price" not in data:
-            lines.append("Indique le prix de vente avec « Vente 35 € ».")
     buttons.extend([{"text": "Modifier", "callback_data": f"edit:{draft_id}"},
                     {"text": "Annuler", "callback_data": f"cancel:{draft_id}"}])
     return {"text": "\n".join(lines), "reply_markup": {"inline_keyboard": [buttons]}}
@@ -364,10 +363,12 @@ def _edit(text, data):
             if value == "-":
                 value = ""
             changes[field] = (service.normalize_barcode(value) or "") if field == "barcode" else value
-    missing = [key for key in ("purchase_price", "list_price") if key not in data]
     match = re.fullmatch(rf"\s*({AMOUNT})\s*(?:€|eur)?\s*", text, re.I)
-    if not changes and len(missing) == 1 and match:
-        changes[missing[0]] = match[1].replace(",", ".")
+    if not changes and match:
+        if "purchase_price" not in data:
+            changes["purchase_price"] = match[1].replace(",", ".")
+        elif "list_price" not in data:
+            changes["list_price"] = match[1].replace(",", ".")
     return changes
 
 
@@ -436,12 +437,13 @@ def _reply(conn, chat_id, message, callback):
             return {"text": "Envoie tes corrections sur des lignes séparées. Exemples :\nNom : CD de démonstration\nAnnée : 2008\nFabricant : Sony\nParticularités : édition japonaise\nVente 35 €\nCode-barres : 012345678905\nTu peux aussi envoyer un gros plan avec la légende « Code-barres »."}
         if action == "add":
             data = draft["payload"]
-            if not data.get("designation") or not all(key in data for key in ("purchase_price", "list_price")):
-                return {"text": "Complète le nom et les deux prix avant d’ajouter la fiche."}
+            if not data.get("designation") or "purchase_price" not in data:
+                return {"text": "Complète le nom et le prix d’achat avant d’ajouter la fiche."}
             purchase_date = data.get("purchase_date") or datetime.now(PARIS).date().isoformat()
             notes = "\n".join(f"{label} : {data[key]}" for key, label in NOTE_FIELDS.items() if data.get(key))
             item = service.save_item({**data, "purchase_date": purchase_date, "notes": notes}, connection=conn)
-            reply = {"text": f"Article ajouté à l’inventaire · {item['code']} · {item['designation']}"}
+            reply = {"text": f"Article ajouté au stock · {item['code']} · {item['designation']}\n"
+                             "Tu le retrouveras dans « Articles à mettre en vente »."}
         elif action == "cancel":
             reply = {"text": "Brouillon annulé."}
         else:

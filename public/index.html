@@ -45,6 +45,7 @@
       <nav id="nav">
         <button data-view="dashboard" class="active"><i>⌂</i><span>Vue d’ensemble</span></button>
         <button data-view="items"><i>◇</i><span>Stock unitaire</span><b id="nav-stock">0</b></button>
+        <button data-view="to-list"><i>＋</i><span>À mettre en vente</span></button>
         <button data-view="listings"><i>▱</i><span>En vente</span></button>
         <button data-view="top"><i>↗</i><span>Top ventes</span></button>
         <button data-view="watch"><i>◎</i><span>À rechercher</span><b id="nav-watch">0</b></button>
@@ -103,6 +104,12 @@
         <div id="items-empty" class="card empty hidden"></div>
       </section>
 
+      <section id="to-list-view" class="view">
+        <div class="view-toolbar"><div><h2>Articles à mettre en vente</h2><p class="muted">Sélectionne un article dès que tu as publié son annonce.</p></div></div>
+        <div class="filterbar"><div class="inline-search"><span>⌕</span><input id="to-list-search" type="search" aria-label="Rechercher un article à mettre en vente" placeholder="Désignation, référence, code-barres…"></div></div>
+        <div id="to-list-items" class="items-groups" aria-live="polite"></div>
+      </section>
+
       <section id="listings-view" class="view">
         <div class="view-toolbar">
           <div><h2>Mes annonces</h2><p class="muted">Retrouve les annonces que tu as publiées, à l’unité ou en lot.</p></div>
@@ -147,7 +154,7 @@
         <div class="telegram-layout">
           <article class="card telegram-commands">
             <h3>Ajouter un article par photo</h3>
-            <p>Envoie une photo ou un album de trois vues maximum du même article, avec une légende comme « Achat 18 € · Vente 35 € ». Pour un album, touche <strong>Analyser l’album</strong>. Vérifie ensuite la fiche et touche <strong>Ajouter</strong>.</p>
+            <p>Envoie une photo ou un album de trois vues maximum, avec le prix d’achat en légende. Tu peux renseigner le prix de revente plus tard. Pour un album, touche <strong>Analyser l’album</strong>, puis vérifie la fiche et touche <strong>Ajouter au stock</strong>.</p>
             <p class="muted">Si le quota est atteint, le bot reprend automatiquement au renouvellement. Tu peux aussi envoyer <code>/reprendre</code> dans Telegram.</p>
           </article>
           <article class="card telegram-health">

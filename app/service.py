@@ -15,6 +15,7 @@ SELECT i.*, p.name AS product_name, p.category_id AS category_id,
        s.id AS sale_id, s.sale_price, s.platform, s.sale_date, s.transaction_ref,
        s.finalized_at, s.quantity AS sale_quantity, s.cost_basis, s.listing_id AS sale_listing_id,
        listing.id AS listing_id, listing.title AS listing_title,
+       COALESCE(listing.listed_date,sl.listed_date) AS listing_date,
        COALESCE(listing.list_price,sl.list_price) AS listing_price,
        listing_members.item_count AS listing_item_count,
        listing_members.item_index AS listing_item_index,
@@ -38,7 +39,7 @@ LEFT JOIN sales s ON s.id=(
 LEFT JOIN sale_listings sl ON sl.id=s.listing_id
 LEFT JOIN watchlist w ON w.product_id=p.id AND w.active=1
 LEFT JOIN LATERAL (
-    SELECT l.id,l.title,l.list_price FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
+    SELECT l.id,l.title,l.list_price,l.listed_date FROM sale_listing_items li JOIN sale_listings l ON l.id=li.listing_id
     WHERE li.item_id=i.id AND l.status IN ('active','pending') LIMIT 1
 ) listing ON TRUE
 LEFT JOIN LATERAL (
@@ -111,6 +112,9 @@ def list_items(search="", status="", category="", barcode=None):
     elif status == "listed":
         clauses.append("""(listing.id IS NOT NULL OR (i.legacy_published AND i.status='en_vente'))
                           AND (s.id IS NULL OR s.finalized_at IS NOT NULL)""")
+    elif status == "to_list":
+        clauses.append("""i.show_in_listing_queue AND i.inventory_mode='single' AND i.status='en_vente'
+                          AND listing.id IS NULL AND NOT i.legacy_published AND s.id IS NULL""")
     elif status in {"legacy_published", "available"}:
         clauses.append("i.status='en_vente' AND listing.id IS NULL AND (s.id IS NULL OR s.finalized_at IS NOT NULL)")
         if status == "legacy_published":
@@ -209,10 +213,12 @@ def save_item(payload, item_id=None, *, connection=None):
             status = "en_vente"
             row = conn.execute(
                 """INSERT INTO items(code,product_id,designation,serial_number,barcode,purchase_price,
-                   list_price,purchase_date,listed_date,status,notes,inventory_mode,initial_quantity,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                   list_price,purchase_date,listed_date,status,notes,inventory_mode,initial_quantity,created_at,updated_at,
+                   show_in_listing_queue)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                 (code, product_id, designation, serial, barcode, purchase_price, list_price,
-                 purchase_date, listed_date, "en_vente", notes, inventory_mode, initial_quantity, stamp, stamp),
+                 purchase_date, listed_date, "en_vente", notes, inventory_mode, initial_quantity, stamp, stamp,
+                 inventory_mode == "single"),
             )
             item_id = row.fetchone()[0]
             conn.execute(
@@ -252,8 +258,9 @@ def create_batch(payload):
             product_id = _get_or_create_product(conn, designation, category_id)
             item_id = conn.execute(
                 """INSERT INTO items(code,product_id,batch_id,designation,serial_number,purchase_price,
-                   list_price,purchase_date,listed_date,status,notes,inventory_mode,initial_quantity,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?,'en_vente',?,'single',1,?,?) RETURNING id""",
+                   list_price,purchase_date,listed_date,status,notes,inventory_mode,initial_quantity,created_at,updated_at,
+                   show_in_listing_queue)
+                   VALUES(?,?,?,?,?,?,?,?,?,'en_vente',?,'single',1,?,?,true) RETURNING id""",
                 (code, product_id, batch_id, designation, str(entry.get("serial_number", "")).strip(),
                  allocated, list_price, purchase_date, listed_date, str(entry.get("notes", "")).strip(), stamp, stamp),
             ).fetchone()[0]

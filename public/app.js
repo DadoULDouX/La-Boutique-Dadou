@@ -9,6 +9,7 @@ function displayStatus(item){
   return item.status==='vendu'?'vente_finalisee':item.status;
 }
 const canSellItem=i=>!i.listing_id&&['en_vente','reserve'].includes(i.status)&&!Number(i.pending_quantity)&&Number(i.available_quantity)>0;
+const canListItem=i=>i.inventory_mode==='single'&&displayStatus(i)==='en_vente'&&!i.sale_id&&Number(i.available_quantity)>0;
 const today=()=>new Date().toISOString().slice(0,10);
 const euro=n=>new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(Number(n||0));
 const percent=new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1});
@@ -78,9 +79,10 @@ $$('[data-go]').forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.go)
 async function navigate(view){
   state.view=view;$$('.view').forEach(v=>v.classList.remove('active'));$(`#${view}-view`).classList.add('active');
   $$('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));$('.sidebar').classList.remove('open');
-  const headings={dashboard:['TABLEAU DE BORD','Bonjour Dadou 👋'],items:['INVENTAIRE','Stock unitaire'],listings:['ANNONCES','En vente'],top:['ANALYSE','Top ventes'],watch:['SOURCING','À rechercher'],accounting:['LIVRE DE COMPTE','Comptabilité'],telegram:['AUTOMATISATION','Telegram'],projections:['SIMULATION','Projections']};
+  const headings={dashboard:['TABLEAU DE BORD','Bonjour Dadou 👋'],items:['INVENTAIRE','Stock unitaire'],'to-list':['INVENTAIRE','À mettre en vente'],listings:['ANNONCES','En vente'],top:['ANALYSE','Top ventes'],watch:['SOURCING','À rechercher'],accounting:['LIVRE DE COMPTE','Comptabilité'],telegram:['AUTOMATISATION','Telegram'],projections:['SIMULATION','Projections']};
   $('#page-heading').innerHTML=`<p class="eyebrow">${headings[view][0]}</p><h1>${headings[view][1]}</h1>`;
   if(view==='dashboard')await loadDashboard();if(view==='items')await loadItems();if(view==='listings')await loadListings();if(view==='top')await loadTop();if(view==='watch')await loadWatch();if(view==='accounting')await loadAccounting();if(view==='telegram')await loadTelegram();
+  if(view==='to-list')await loadToList();
 }
 $('#mobile-menu').onclick=()=>$('.sidebar').classList.toggle('open');
 $('#lock-btn').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST',body:'{}'})}finally{location.reload()}};
@@ -114,6 +116,30 @@ async function loadItems(){
   state.items=await api('/api/items?'+p);renderItems();
 }
 let itemSearchTimer;$('#items-search').oninput=()=>{clearTimeout(itemSearchTimer);itemSearchTimer=setTimeout(loadItems,220)};$('#items-status').onchange=loadItems;$('#items-category').onchange=loadItems;
+
+let toListSearchTimer;
+let toListLoad=0;
+async function loadToList(){
+  const load=++toListLoad;
+  const search=$('#to-list-search').value.trim();
+  const root=$('#to-list-items');
+  try{
+    const items=await api('/api/items?'+new URLSearchParams({status:'to_list',search}));
+    if(load!==toListLoad)return;
+    root.innerHTML=items.length?renderInventoryTable(items,true,true):
+      `<div class="card empty">${search?'Aucun article ne correspond à la recherche.':'Aucun nouvel article à mettre en vente.'}</div>`;
+    bindInventoryActions(root);
+    const itemsById=new Map(items.map(item=>[String(item.id),item]));
+    $$('[data-mark-listed]',root).forEach(button=>button.onclick=()=>{
+      const item=itemsById.get(button.dataset.markListed);
+      renderListingForm([item],item);
+    });
+  }catch(error){if(load===toListLoad)toast(error.message,true);}
+}
+$('#to-list-search').oninput=()=>{
+  clearTimeout(toListSearchTimer);
+  toListSearchTimer=setTimeout(loadToList,220);
+};
 $('#global-search').addEventListener('keydown',async e=>{if(e.key==='Enter'){await navigate('items');$('#items-search').value=e.target.value;await loadItems();if(state.items.length===1)showItem(state.items[0].id)}});
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#global-search').focus()}if(e.key==='Escape')closeModal()});
 
@@ -269,7 +295,7 @@ function estimateMarginClass(margin){
   return margin<0?'margin-negative':'';
 }
 
-function renderInventoryTable(items,stock=false){
+function renderInventoryTable(items,stock=false,toList=false){
   const row=item=>{
     const status=displayStatus(item);
     const st=stock&&status==='vente_en_cours'?'en_vente':status;
@@ -286,7 +312,7 @@ function renderInventoryTable(items,stock=false){
       <td>${estimate.margin===null?'—':`<span class="${estimateMarginClass(estimate.margin)}">${euro(estimate.margin)}</span>${estimate.rate===null?'':`<br><small class="muted">${percent.format(estimate.rate)}${estimate.quantity?' / unité':''}</small>`}`}</td>
       <td><span class="status ${st}">${statusLabels[st]}</span></td>
       <td>${st==='vente_finalisee'?`<span class="margin-positive">+${euro(item.margin)}</span><br><small class="muted">${escapeHtml(item.platform)}${estimate.quantity?` · ${item.sale_quantity} unité(s)`:''}</small>`:'—'}</td>
-      <td><div class="table-actions">${canSellItem(item)?`<button class="tiny-btn sell" data-sell="${item.id}">Vendre</button>`:''}<button class="tiny-btn" data-detail="${item.id}">Voir</button></div></td>
+      <td><div class="table-actions">${toList?`<button class="tiny-btn sell" data-mark-listed="${item.id}">Marquer en vente</button>`:canSellItem(item)?`<button class="tiny-btn sell" data-sell="${item.id}">Vendre</button>`:''}<button class="tiny-btn" data-detail="${item.id}">Voir</button></div></td>
     </tr>`;
   };
   return `<div class="card table-card"><div class="table-scroll"><table>
@@ -325,7 +351,7 @@ function showItemForm(item=null,mode='single'){
   <label class="span-2">Observations<textarea name="notes" placeholder="État, accessoires, provenance, informations utiles…">${escapeHtml(item?.notes||'')}</textarea></label>
   <div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary" type="submit">${item?'Enregistrer':'Ajouter au stock'}</button></div></form>`);
   attachCategoryCreator('#item-form');
-  $('#item-form').onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(e.target));try{await api('/api/items'+(item?'/'+item.id:''),{method:'POST',body:JSON.stringify(payload)});closeModal();toast(item?'Article mis à jour.':'Article ajouté au stock.');await Promise.all([loadItems(),loadDashboard()])}catch(err){toast(err.message,true)}};
+  $('#item-form').onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(e.target));try{await api('/api/items'+(item?'/'+item.id:''),{method:'POST',body:JSON.stringify(payload)});closeModal();toast(item?'Article mis à jour.':'Article ajouté au stock.');await refreshInventoryViews()}catch(err){toast(err.message,true)}};
 }
 function showBatchForm(){
   openModal(`<p class="eyebrow accent">LOT D’ARTICLES DISTINCTS</p><h2>Créer plusieurs articles</h2><p class="muted">Le prix global sera réparti au centime près. Chaque article peut avoir sa propre catégorie.</p><form id="batch-form" class="form-grid"><label class="span-2">Nom du lot<input name="name" placeholder="Ex. Lot brocante du dimanche"></label><label>Prix d’achat global *<input name="total_price" type="number" min="0" step="0.01" required></label><label>Date d’achat *<input name="purchase_date" type="date" value="${today()}" required></label><label>Date de mise en ligne *<input name="listed_date" type="date" value="${today()}" required></label><div class="span-2"><div class="batch-head"><span class="eyebrow">ARTICLES DU LOT</span><div><button type="button" id="new-batch-category" class="text-btn">＋ Nouvelle catégorie</button><button type="button" id="add-batch-row" class="text-btn">＋ Ajouter une ligne</button></div></div><div id="batch-rows"></div></div><div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary">Créer toutes les fiches</button></div></form>`);
@@ -341,9 +367,10 @@ async function showItem(id){
   const quant=i.inventory_mode==='quantity',canSell=canSellItem(i);
   const estimate=itemPriceEstimate(i);
   const history=quant?`<div class="sale-history"><h3>Ventes enregistrées</h3>${sales.filter(s=>!s.cancelled_at).length?sales.filter(s=>!s.cancelled_at).map(s=>`<div class="sale-history-row"><div><strong>${s.quantity} unité(s) · ${escapeHtml(s.platform)}</strong><small>${fmtDate(s.sale_date)} · ${s.finalized_at?'Finalisée':'En cours'}</small></div><div><strong>${euro(s.sale_price)}</strong><small class="${s.finalized_at?'margin-positive':''}">Marge ${euro(s.margin)}</small></div></div>`).join(''):'<p class="muted">Aucune vente enregistrée.</p>'}</div>`:'';
-  openModal(`<p class="eyebrow accent">${i.code}</p><h2>${escapeHtml(i.designation)}</h2><p><span class="status ${st}">${statusLabels[st]}</span></p><div class="detail-grid"><div class="detail"><small>${quant?'Achat global':'Prix d’achat'}</small><strong>${euro(i.purchase_price)}</strong>${quant?`<small>${euro(i.unit_cost)} / unité</small>`:''}</div><div class="detail"><small>Prix affiché</small><strong>${estimate.price===null?'Non renseigné':euro(estimate.price)}</strong>${estimate.inLot?`<small>Part estimée du lot · ${euro(i.listing_price)} au total</small>`:estimate.quantity&&estimate.price!==null?'<small>Par unité</small>':''}</div><div class="detail"><small>${quant?'Marge espérée par unité':'Marge espérée'}</small><strong class="${estimateMarginClass(estimate.margin)}">${estimate.margin===null?'—':euro(estimate.margin)}</strong><small>${estimate.price===null?'Renseigner un prix pour calculer la marge':estimate.rate===null?'Taux non calculable avec un coût d’achat nul':`${percent.format(estimate.rate)} sur le coût d’achat`}</small></div>${quant?`<div class="detail"><small>Stock disponible</small><strong>${i.available_quantity} / ${i.initial_quantity}</strong></div><div class="detail"><small>Déjà vendu</small><strong>${i.sold_quantity} unité(s)</strong></div>`:''}<div class="detail"><small>Mise en ligne</small><strong>${fmtDate(i.listed_date)}</strong></div><div class="detail"><small>N° de série</small><strong>${escapeHtml(i.serial_number||'Non renseigné')}</strong></div><div class="detail"><small>Code-barres</small><strong>${escapeHtml(i.barcode||'Non renseigné')}</strong></div>${i.sale_id?`<div class="detail"><small>${st==='vente_en_cours'?'Vente en cours':'Dernière vente'} sur ${i.platform}</small><strong>${euro(i.sale_price)}</strong></div><div class="detail"><small>${st==='vente_finalisee'?'Marge réalisée':'Marge prévue'}</small><strong class="${st==='vente_finalisee'?'margin-positive':''}">${euro(i.margin)}</strong></div>`:''}</div>${i.notes?`<p class="muted item-notes">${escapeHtml(i.notes)}</p>`:''}${history}<div class="modal-action-row"><button id="edit-item" class="btn secondary">Modifier</button>${canSell?`<button id="sell-item" class="btn primary">${quant?'Enregistrer une vente partielle':'Passer en vente en cours'}</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="finalize-item" class="btn primary">✓ Vente finalisée</button>`:''}${!quant&&!i.listing_id&&i.status==='en_vente'?`<button id="reserve-item" class="btn secondary">Réserver</button>`:''}${!quant&&!i.listing_id&&i.status==='reserve'?`<button id="unreserve-item" class="btn secondary">Remettre en vente</button>`:''}${!quant&&!i.listing_id&&['en_vente','reserve'].includes(i.status)?`<button id="retire-item" class="btn secondary">Retirer de la vente</button>`:''}${!quant&&!i.listing_id&&i.status==='retire'?`<button id="unretire-item" class="btn secondary">Remettre en vente</button>`:''}${st==='vente_finalisee'?`<button id="watch-item" class="btn secondary">◎ À rechercher</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="cancel-sale" class="btn danger">Annuler la vente en cours</button>`:''}${i.listing_id?`<button id="open-item-listing" class="btn primary">Voir l’annonce</button>`:''}${!i.listing_id&&!i.sale_listing_id?`<button id="archive-item" class="btn danger">Archiver</button>`:''}</div>`);
+  openModal(`<p class="eyebrow accent">${i.code}</p><h2>${escapeHtml(i.designation)}</h2><p><span class="status ${st}">${statusLabels[st]}</span></p><div class="detail-grid"><div class="detail"><small>${quant?'Achat global':'Prix d’achat'}</small><strong>${euro(i.purchase_price)}</strong>${quant?`<small>${euro(i.unit_cost)} / unité</small>`:''}</div><div class="detail"><small>Prix affiché</small><strong>${estimate.price===null?'Non renseigné':euro(estimate.price)}</strong>${estimate.inLot?`<small>Part estimée du lot · ${euro(i.listing_price)} au total</small>`:estimate.quantity&&estimate.price!==null?'<small>Par unité</small>':''}</div><div class="detail"><small>${quant?'Marge espérée par unité':'Marge espérée'}</small><strong class="${estimateMarginClass(estimate.margin)}">${estimate.margin===null?'—':euro(estimate.margin)}</strong><small>${estimate.price===null?'Renseigner un prix pour calculer la marge':estimate.rate===null?'Taux non calculable avec un coût d’achat nul':`${percent.format(estimate.rate)} sur le coût d’achat`}</small></div>${quant?`<div class="detail"><small>Stock disponible</small><strong>${i.available_quantity} / ${i.initial_quantity}</strong></div><div class="detail"><small>Déjà vendu</small><strong>${i.sold_quantity} unité(s)</strong></div>`:''}<div class="detail"><small>Mise en ligne</small><strong>${fmtDate(i.listing_date||(i.legacy_published?i.listed_date:null))}</strong></div><div class="detail"><small>N° de série</small><strong>${escapeHtml(i.serial_number||'Non renseigné')}</strong></div><div class="detail"><small>Code-barres</small><strong>${escapeHtml(i.barcode||'Non renseigné')}</strong></div>${i.sale_id?`<div class="detail"><small>${st==='vente_en_cours'?'Vente en cours':'Dernière vente'} sur ${i.platform}</small><strong>${euro(i.sale_price)}</strong></div><div class="detail"><small>${st==='vente_finalisee'?'Marge réalisée':'Marge prévue'}</small><strong class="${st==='vente_finalisee'?'margin-positive':''}">${euro(i.margin)}</strong></div>`:''}</div>${i.notes?`<p class="muted item-notes">${escapeHtml(i.notes)}</p>`:''}${history}<div class="modal-action-row"><button id="edit-item" class="btn secondary">Modifier</button>${canListItem(i)?`<button id="mark-item-listed" class="btn primary">Marquer en vente</button>`:''}${canSell?`<button id="sell-item" class="btn primary">${quant?'Enregistrer une vente partielle':'Passer en vente en cours'}</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="finalize-item" class="btn primary">✓ Vente finalisée</button>`:''}${!quant&&!i.listing_id&&i.status==='en_vente'?`<button id="reserve-item" class="btn secondary">Réserver</button>`:''}${!quant&&!i.listing_id&&i.status==='reserve'?`<button id="unreserve-item" class="btn secondary">Remettre en vente</button>`:''}${!quant&&!i.listing_id&&['en_vente','reserve'].includes(i.status)?`<button id="retire-item" class="btn secondary">Retirer de la vente</button>`:''}${!quant&&!i.listing_id&&i.status==='retire'?`<button id="unretire-item" class="btn secondary">Remettre en vente</button>`:''}${st==='vente_finalisee'?`<button id="watch-item" class="btn secondary">◎ À rechercher</button>`:''}${st==='vente_en_cours'&&!i.listing_id?`<button id="cancel-sale" class="btn danger">Annuler la vente en cours</button>`:''}${i.listing_id?`<button id="open-item-listing" class="btn primary">Voir l’annonce</button>`:''}${!i.listing_id&&!i.sale_listing_id?`<button id="archive-item" class="btn danger">Archiver</button>`:''}</div>`);
   $('#edit-item').onclick=()=>showItemForm(i);if($('#sell-item'))$('#sell-item').onclick=()=>showSell(i.id,i);if($('#finalize-item'))$('#finalize-item').onclick=()=>finalizeSale(i.id);if($('#reserve-item'))$('#reserve-item').onclick=()=>setStatus(i.id,'reserve');if($('#unreserve-item'))$('#unreserve-item').onclick=()=>setStatus(i.id,'en_vente');if($('#retire-item'))$('#retire-item').onclick=()=>setStatus(i.id,'retire');if($('#unretire-item'))$('#unretire-item').onclick=()=>setStatus(i.id,'en_vente');if($('#watch-item'))$('#watch-item').onclick=()=>showWatchForm(i);if($('#cancel-sale'))$('#cancel-sale').onclick=()=>cancelSale(i.id);if($('#archive-item'))$('#archive-item').onclick=()=>archiveItem(i.id);
   if($('#open-item-listing'))$('#open-item-listing').onclick=async()=>{closeModal();await navigate('listings');showListing(i.listing_id)};
+  if($('#mark-item-listed'))$('#mark-item-listed').onclick=()=>renderListingForm([i],i);
 }
 function showSell(id,i=state.items.find(x=>x.id===id)){const quant=i?.inventory_mode==='quantity';openModal(`<p class="eyebrow accent">VENTE EN COURS</p><h2>${escapeHtml(i?.designation||'Article')}</h2><p class="muted">Cette vente ne sera comptabilisée qu’après sa finalisation.${quant?` Stock actuellement disponible : ${i.available_quantity} unité(s).`:''}</p><form id="sell-form" class="form-grid">${quant?`<label>Quantité vendue *<input name="quantity" type="number" min="1" max="${i.available_quantity}" step="1" value="1" required></label>`:'<input type="hidden" name="quantity" value="1">'}<label>${quant?'Prix total de cette vente':'Prix réellement vendu'} *<input name="sale_price" type="number" min="0" step="0.01" value="${i?.list_price||''}" required></label><label>Plateforme *<select name="platform" required><option value="">Sélectionner…</option><option>Vinted</option><option>Leboncoin</option><option>eBay</option><option>Autre</option></select></label><label>Date de vente *<input name="sale_date" type="date" value="${today()}" required></label><label>Référence de transaction<input name="transaction_ref" placeholder="Facultatif"></label><div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button class="btn primary">Confirmer la vente en cours</button></div></form>`);$('#sell-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/items/${id}/sell`,{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});closeModal();toast('La vente est maintenant en cours.');await refreshInventoryViews()}catch(err){toast(err.message,true)}}}
 async function finalizeSale(id,button){
@@ -370,6 +397,7 @@ async function updateIndividualSale(id,action,message,button){
 async function refreshInventoryViews(){
   const views=[loadItems(),loadDashboard()];
   if(state.view==='listings')views.push(loadListings());
+  if(state.view==='to-list')views.push(loadToList());
   await Promise.all(views);
 }
 async function archiveItem(id){if(!confirm('Archiver cet article ? Il ne figurera plus dans vos résultats.'))return;try{await api(`/api/items/${id}`,{method:'DELETE'});closeModal();await refreshInventoryViews();toast('Article archivé.')}catch(err){toast(err.message,true)}}
@@ -580,62 +608,66 @@ $('#new-listing').onclick=async()=>{
       item=>item.inventory_mode==='single'&&canSellItem(item)
     );
     if(state.view!=='listings')return;
-    openModal(`<h2>Créer une annonce</h2>
-      <form id="listing-form" class="form-grid">
-        <label class="span-2">Titre de l’annonce<input name="title" placeholder="Rempli quand tu sélectionnes des articles"></label>
-        <label>Prix total affiché<input name="list_price" type="number" min="0" step="0.01" required></label>
-        <label>Date de mise en ligne<input name="listed_date" type="date" value="${today()}" required></label>
-        <fieldset class="span-2 listing-picker">
-          <legend>Articles du stock</legend>
-          <label>Rechercher un article<input id="listing-search" type="search" placeholder="Désignation, référence ou catégorie"></label>
-          <p id="listing-selection" class="muted" aria-live="polite"></p>
-          <p id="listing-no-match" class="muted hidden">Aucun article ne correspond à la recherche.</p>
-          <div class="listing-picker-options">${items.map(item=>`
-            <label class="listing-option">
-              <input type="checkbox" name="item_ids" value="${item.id}">
-              <span><strong>${escapeHtml(item.designation)}</strong><small>${escapeHtml(item.code)}${item.category_name?' · '+escapeHtml(item.category_name):''}</small></span>
-            </label>`).join('')}</div>
-        </fieldset>
-        <div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button type="submit" class="btn primary" disabled>Enregistrer l’annonce</button></div>
-      </form>`);
-    const form=$('#listing-form');
-    const submit=$('button[type="submit"]',form);
-    const title=$('input[name="title"]',form);
-    let previousTitle='';
-    const itemsById=new Map(items.map(item=>[String(item.id),item]));
-    const selection=()=>$$('input[name="item_ids"]:checked',form).map(input=>itemsById.get(input.value));
-    const updateSelection=()=>{
-      const selected=selection();
-      const count=selected.length;
-      const generatedTitle=listingTitle(selected);
-      if(!title.value.trim()||title.value===previousTitle)title.value=generatedTitle;
-      previousTitle=generatedTitle;
-      $('#listing-selection').textContent=items.length?`${count} article(s) sélectionné(s)`:'Aucun article unitaire disponible dans le stock.';
-      submit.disabled=count===0;
-    };
-    form.onchange=e=>{if(e.target.name==='item_ids')updateSelection()};
-    updateSelection();
-    $('#listing-search').oninput=e=>{
-      const query=searchText(e.target.value.trim());
-      let found=false;
-      $$('.listing-option',form).forEach(label=>{
-        const visible=searchText(label.textContent).includes(query)||$('input',label).checked;
-        label.classList.toggle('hidden',!visible);
-        found=found||visible;
-      });
-      $('#listing-no-match').classList.toggle('hidden',found||!items.length);
-    };
-    form.onsubmit=async e=>{
-      e.preventDefault();
-      const data=new FormData(form);
-      const payload={...Object.fromEntries(data),item_ids:data.getAll('item_ids').map(Number)};
-      payload.title=title.value.trim()||listingTitle(selection());
-      submit.disabled=true;
-      const saved=await saveListing('/api/sale-listings',payload,'Annonce enregistrée.');
-      if(!saved&&form.isConnected)updateSelection();
-    };
+    renderListingForm(items);
   }catch(err){toast(err.message,true)}
 };
+
+function renderListingForm(items, item=null){
+  openModal(`<h2>${item?'Marquer en vente':'Créer une annonce'}</h2>
+    <form id="listing-form" class="form-grid">
+      <label class="span-2">Titre de l’annonce<input name="title" value="${escapeHtml(item?.designation||'')}" placeholder="Rempli quand tu sélectionnes des articles"></label>
+      <label>Prix total affiché<input name="list_price" type="number" min="0" step="0.01" value="${Number(item?.list_price)>0?Number(item.list_price):''}" required></label>
+      <label>Date de mise en ligne<input name="listed_date" type="date" value="${today()}" required></label>
+      <fieldset class="span-2 listing-picker${item?' hidden':''}">
+        <legend>Articles du stock</legend>
+        <label>Rechercher un article<input id="listing-search" type="search" placeholder="Désignation, référence ou catégorie"></label>
+        <p id="listing-selection" class="muted" aria-live="polite"></p>
+        <p id="listing-no-match" class="muted hidden">Aucun article ne correspond à la recherche.</p>
+        <div class="listing-picker-options">${items.map(candidate=>`
+          <label class="listing-option">
+            <input type="checkbox" name="item_ids" value="${candidate.id}" ${item?.id===candidate.id?'checked':''}>
+            <span><strong>${escapeHtml(candidate.designation)}</strong><small>${escapeHtml(candidate.code)}${candidate.category_name?' · '+escapeHtml(candidate.category_name):''}</small></span>
+          </label>`).join('')}</div>
+      </fieldset>
+      <div class="form-actions"><button type="button" class="btn secondary" data-close>Annuler</button><button type="submit" class="btn primary" disabled>${item?'Confirmer la mise en vente':'Enregistrer l’annonce'}</button></div>
+    </form>`);
+  const form=$('#listing-form');
+  const submit=$('button[type="submit"]',form);
+  const title=$('input[name="title"]',form);
+  let previousTitle='';
+  const itemsById=new Map(items.map(item=>[String(item.id),item]));
+  const selection=()=>$$('input[name="item_ids"]:checked',form).map(input=>itemsById.get(input.value));
+  const updateSelection=()=>{
+    const selected=selection();
+    const count=selected.length;
+    const generatedTitle=listingTitle(selected);
+    if(!title.value.trim()||title.value===previousTitle)title.value=generatedTitle;
+    previousTitle=generatedTitle;
+    $('#listing-selection').textContent=items.length?`${count} article(s) sélectionné(s)`:'Aucun article unitaire disponible dans le stock.';
+    submit.disabled=count===0;
+  };
+  form.onchange=e=>{if(e.target.name==='item_ids')updateSelection()};
+  updateSelection();
+  $('#listing-search').oninput=e=>{
+    const query=searchText(e.target.value.trim());
+    let found=false;
+    $$('.listing-option',form).forEach(label=>{
+      const visible=searchText(label.textContent).includes(query)||$('input',label).checked;
+      label.classList.toggle('hidden',!visible);
+      found=found||visible;
+    });
+    $('#listing-no-match').classList.toggle('hidden',found||!items.length);
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const data=new FormData(form);
+    const payload={...Object.fromEntries(data),item_ids:data.getAll('item_ids').map(Number)};
+    payload.title=title.value.trim()||listingTitle(selection());
+    submit.disabled=true;
+    const saved=await saveListing('/api/sale-listings',payload,item?'Article marqué en vente.':'Annonce enregistrée.');
+    if(!saved&&form.isConnected)updateSelection();
+  };
+}
 
 function listingTitle(items){
   if(items.length===0)return '';
@@ -766,7 +798,9 @@ async function saveListing(path,payload,message){
   }
   closeModal();
   toast(message);
-  await Promise.allSettled([loadListings(),loadItems(),loadDashboard()]);
+  const views=[loadListings(),loadItems(),loadDashboard()];
+  if(state.view==='to-list')views.push(loadToList());
+  await Promise.allSettled(views);
   return true;
 }
 

@@ -23,6 +23,9 @@ Appliquez-la avant le déploiement.
 La migration `sql/007_telegram_photo_albums.sql` ajoute la prise en charge des albums Telegram.
 Appliquez-la avant le déploiement.
 
+La migration `sql/008_listing_queue.sql` permet d’afficher les nouveaux articles unitaires
+dans **Articles à mettre en vente**. Les articles et annonces existants gardent leur flux actuel.
+
 ## Ajouter un article avec Telegram
 
 Créez un bot dédié avec `@BotFather`. Configurez les variables suivantes dans l’environnement de production de Vercel.
@@ -46,10 +49,11 @@ Pour retrouver l’identifiant Telegram avant l’activation, envoyez `/start` a
 
 Après le déploiement des variables, ouvrez **Telegram → Activer le bot** dans la boutique.
 Envoyez une photo ou un album de trois vues maximum du même article au bot en privé, avec la légende
-`Achat 18 € · Vente 35 €`. Pour un album, touchez **Analyser l’album** une fois l’envoi terminé. Si vous donnez un seul prix,
-le bot demande le prix manquant. Après validation, l’achat est enregistré à la date d’envoi de la photo,
+`Achat 18 €`. Le prix de revente est facultatif. Pour un album, touchez **Analyser l’album** une fois l’envoi terminé.
+Après validation, l’achat est enregistré à la date d’envoi de la photo,
 heure de Paris.
-Le prix de vente saisi est le prix affiché de la fiche en stock.
+Dans **Articles à mettre en vente**, choisissez la fiche, puis renseignez le prix affiché et la date
+de mise en ligne pour enregistrer l’annonce.
 
 La boutique télécharge une seule version JPEG compressée par photo, limitée à 500 Ko. Elle regroupe les vues
 dans une requête Cloudflare Workers AI avec `store: false` et garde uniquement les données textuelles
