@@ -117,7 +117,7 @@ def health():
         database = "ready"
     except Exception:
         database = "unavailable"
-    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 12})
+    return jsonify({"application": "La boutique à Dadou", "database": database, "release": 13})
 
 
 @app.route("/api/auth/state")
@@ -265,6 +265,14 @@ def api_post(path):
         except telegram.ProviderError:
             return jsonify({"error": "Connexion à Telegram indisponible."}), 502
         return jsonify({"ok": True})
+    if path == "telegram/retry":
+        if not telegram.configured():
+            raise ValueError("Le bot Telegram n’est pas configuré.")
+        try:
+            sent = telegram.resume_queue(int(os.environ["DADOU_TELEGRAM_USER_ID"]), retry_now=True)
+        except telegram.ProviderError:
+            return jsonify({"error": "Connexion à Telegram indisponible."}), 502
+        return jsonify({"sent": sent})
     parts = path.split("/")
     if len(parts) == 3 and parts[0] == "sale-listings":
         return jsonify(service.change_sale_listing(int(parts[1]), parts[2], payload))

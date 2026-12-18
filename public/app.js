@@ -805,6 +805,7 @@ async function loadTelegram(){
     pill.textContent=s.running?'Connecté':s.configured?'À activer':'Non configuré';
     $('#telegram-nav-dot').textContent=s.running?'✓':'!';
     $('#telegram-activate').classList.toggle('hidden',!s.configured||s.running);
+    $('#telegram-retry').classList.toggle('hidden',!s.running);
     const link=$('#telegram-bot-link');
     link.classList.toggle('hidden',!s.running||!s.bot_name);
     if(s.running&&s.bot_name)link.href='https://t.me/'+encodeURIComponent(s.bot_name);
@@ -819,6 +820,15 @@ $('#telegram-activate').onclick=async event=>{
     await api('/api/telegram/activate',{method:'POST',body:'{}'});
     await loadTelegram();
   }catch(err){toast(err.message,true)}
+  finally{button.disabled=false;}
+};
+$('#telegram-retry').onclick=async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  try{
+    const result=await api('/api/telegram/retry',{method:'POST',body:'{}'});
+    toast(result.sent?'Message envoyé dans Telegram.':'Aucune fiche prête pour le moment.');
+  }catch(error){toast(error.message,true)}
   finally{button.disabled=false;}
 };
 

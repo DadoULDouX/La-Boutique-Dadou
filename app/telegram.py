@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -37,6 +38,7 @@ EDIT_FIELDS["code"] = "barcode"
 HELP = ("Envoie une photo ou un album de trois photos maximum du même article. "
         "Exemple de légende : « Achat 18 € · Vente 35 € ».")
 PARIS = ZoneInfo("Europe/Paris")
+logger = logging.getLogger(__name__)
 
 
 class ProviderError(RuntimeError):
@@ -61,16 +63,23 @@ def _read(url, *, payload=None, headers=None, timeout=6, limit=1_000_000):
         host = urlsplit(url).hostname
         if host == "api.telegram.org" and url.endswith("/getFile") and exc.code == 400:
             raise TelegramFileUnavailable("Telegram ne retrouve plus cette photo. Renvoie-la si nécessaire.") from None
-        if exc.code == 429 and host == "api.cloudflare.com":
+        if host == "api.cloudflare.com":
+            codes = []
             try:
                 payload = json.loads(exc.read(16_384))
-                errors = [*payload.get("errors", []), payload.get("error")]
-            except (ValueError, OSError):
-                errors = []
-            if any(isinstance(error, dict) and str(error.get("code")) == "3036" for error in errors):
+                errors = [*(payload.get("errors") or []), payload.get("error")]
+                codes = [str(error.get("code")) for error in errors
+                         if isinstance(error, dict) and re.fullmatch(r"[0-9]{1,6}", str(error.get("code")))]
+            except (AttributeError, TypeError, ValueError, OSError):
+                pass
+            logger.warning("Workers AI HTTP %s, error codes %s", exc.code, codes)
+            if exc.code == 429 and "3036" in codes:
                 raise ProviderLimit("Quota quotidien atteint.") from None
+        else:
+            logger.warning("Telegram HTTP %s", exc.code)
         raise ProviderError("Service externe indisponible.") from None
-    except (OSError, URLError):
+    except (OSError, URLError) as exc:
+        logger.warning("External request failed at %s (%s)", urlsplit(url).hostname, type(exc).__name__)
         raise ProviderError("Service externe indisponible.") from None
     if len(data) > limit:
         raise ProviderError("Réponse trop volumineuse.")
@@ -183,20 +192,24 @@ def _analyze(file_ids, categories):
             "store": False,
             "max_completion_tokens": 500,
             "temperature": 0.1,
+            "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "user", "content": [
                 {"type": "text", "text": instructions},
                 *({"type": "image_url", "image_url": {"url": image}} for image in images),
             ]}],
-            "response_format": {"type": "json_object"},
         },
         timeout=24,
     )
     try:
         choice = json.loads(response)["choices"][0]
-        data = json.loads(choice["message"]["content"])
+        content = choice["message"]["content"]
+        if isinstance(content, str):
+            content = re.sub(r"\A\s*```(?:json)?\s*|\s*```\s*\Z", "", content, flags=re.I)
+        data = json.loads(content)
         if choice.get("finish_reason") == "length" or not isinstance(data, dict):
             raise ValueError
     except (ValueError, KeyError, IndexError, TypeError):
+        logger.warning("Workers AI returned an incomplete or invalid inventory response")
         raise ProviderError("Aucune fiche exploitable reçue.") from None
     result = {key: data[key].strip()[:160] if isinstance(data.get(key), str) else "" for key in DETAILS}
     category_id = data.get("category_id")
@@ -398,7 +411,7 @@ def _reply(conn, chat_id, message, callback):
     return None if text == "/reprendre" else {"text": HELP}
 
 
-def _prepare_next_photo(chat_id):
+def _prepare_next_photo(chat_id, *, retry_now=False):
     with db() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
         conn.execute("DELETE FROM telegram_photo_albums WHERE updated_at<now()-interval '7 days'")
@@ -410,7 +423,8 @@ def _prepare_next_photo(chat_id):
         if not row or row["reply"]:
             return
         now = datetime.now(timezone.utc)
-        if row["retry_at"] > now or conn.execute(
+        next_quota = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        if (row["retry_at"] > now and (not retry_now or row["retry_at"] == next_quota)) or conn.execute(
             "SELECT 1 FROM telegram_drafts WHERE chat_id=? AND expires_at>now()", (chat_id,)
         ).fetchone():
             return
@@ -438,8 +452,8 @@ def _prepare_next_photo(chat_id):
         )
 
 
-def resume_queue(chat_id):
-    _prepare_next_photo(chat_id)
+def resume_queue(chat_id, *, retry_now=False):
+    _prepare_next_photo(chat_id, retry_now=retry_now)
     with db() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(?)", (chat_id,))
         row = conn.execute(
@@ -453,6 +467,8 @@ def resume_queue(chat_id):
             }, **row["reply"])
             conn.execute("DELETE FROM telegram_photo_queue WHERE chat_id=? AND message_id=?",
                          (chat_id, row["message_id"]))
+            return True
+    return False
 
 
 def handle_update(update):
@@ -483,4 +499,7 @@ def handle_update(update):
     if reply:
         telegram_call("sendMessage", chat_id=owner, **reply)
     if not message.get("media_group_id") or callback:
-        resume_queue(owner)
+        manual = not callback and message.get("text", "").strip() == "/reprendre" and reply is None
+        sent = resume_queue(owner, retry_now=manual)
+        if manual and not sent:
+            telegram_call("sendMessage", chat_id=owner, text="Aucune fiche prête pour le moment. Les photos en attente sont conservées dans Telegram.")
