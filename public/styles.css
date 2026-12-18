@@ -39,3 +39,4 @@ body.modal-open{overflow:hidden}.modal{align-items:end}.modal-panel,.modal-panel
 .barcode-results button{display:grid;gap:3px;text-align:left;white-space:normal}
 .barcode-results small{color:var(--muted)}
 #items-scan{flex-shrink:0}
+.item-notes{white-space:pre-wrap;overflow-wrap:anywhere}

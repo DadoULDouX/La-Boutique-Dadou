@@ -59,5 +59,9 @@ Le bot présente une fiche à la fois et passe à la suivante après validation 
 `/reprendre` affiche le brouillon ouvert ou relance l’analyse si elle peut reprendre.
 Voir la [politique de traitement des données de Workers AI](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
 
+La lecture directe des codes-barres réutilise les images reçues. Pour compléter un brouillon, envoyez
+un gros plan avec la légende `Code-barres` ou saisissez son numéro. Les autres informations validées
+sur l’article, dont le fabricant, l’année, l’édition et ses particularités, sont conservées dans les notes.
+
 Dans **Inventaire → Scanner**, la caméra lit le code sur le téléphone. La recherche envoie uniquement
 le code lu. Le lecteur embarqué provient de [ZXing Browser 0.1.5](https://www.npmjs.com/package/@zxing/browser/v/0.1.5).
